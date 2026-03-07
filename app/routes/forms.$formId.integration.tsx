@@ -38,15 +38,19 @@ export default function IntegrationPage() {
   }
 
   const htmlExample = `<form action="${formEndpoint}" method="POST">
+  <input type="hidden" name="api_key" value="YOUR_API_KEY" />
   <input type="text" name="name" placeholder="Your Name" required />
   <input type="email" name="email" placeholder="Your Email" required />
   <textarea name="message" placeholder="Your Message"></textarea>
   <button type="submit">Submit</button>
 </form>`
 
-  const jsExample = `fetch('${formEndpoint}', {
+const jsExample = `fetch('${formEndpoint}', {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
+  headers: {
+    'Content-Type': 'application/json',
+    'X-API-Key': 'YOUR_API_KEY'
+  },
   body: JSON.stringify({
     name: 'John Doe',
     email: 'john@example.com',
@@ -74,7 +78,10 @@ function ContactForm() {
     try {
       const response = await fetch('${formEndpoint}', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': 'YOUR_API_KEY'
+        },
         body: JSON.stringify(formData)
       })
 
@@ -125,7 +132,7 @@ function ContactForm() {
         <CardHeader>
           <CardTitle>Endpoint</CardTitle>
           <CardDescription>
-            Use this as your HTML form <code className="rounded bg-muted px-1 py-0.5 text-xs">action</code> URL or just send JSON to it.
+            Use this as your HTML form <code className="rounded bg-muted px-1 py-0.5 text-xs">action</code> URL or send JSON to it. Every request must include a valid API key.
           </CardDescription>
         </CardHeader>
         <CardContent>

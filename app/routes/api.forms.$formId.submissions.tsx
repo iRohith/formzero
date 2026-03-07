@@ -2,14 +2,31 @@ import type { Route } from "./+types/api.forms.$formId.submissions";
 import { data, redirect } from "react-router";
 import { sendSubmissionNotification } from "~/lib/email.server";
 import type { EmailConfig } from "#/types/settings";
+import { extractApiKey, hashApiKey } from "~/lib/api-keys.server";
+
+type RateLimiterBinding = {
+  limit: (options: { key: string }) => Promise<{ success: boolean }>;
+};
+
+type CloudflareEnvWithSecret = {
+  BETTER_AUTH_SECRET?: string;
+};
 
 // CORS headers to allow submissions from any domain
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Accept",
+  "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, X-API-Key",
   "Access-Control-Max-Age": "86400",
 };
+
+function getRateLimitKey(request: Request, formId: string) {
+  const cfConnectingIp = request.headers.get("cf-connecting-ip");
+  const forwardedFor = request.headers.get("x-forwarded-for");
+  const forwardedIp = forwardedFor?.split(",")[0]?.trim();
+  const ip = cfConnectingIp || forwardedIp || "unknown";
+  return `form:${formId}:ip:${ip}`;
+}
 
 // Handle preflight OPTIONS requests
 export async function loader({ request }: Route.LoaderArgs) {
@@ -30,6 +47,9 @@ export async function loader({ request }: Route.LoaderArgs) {
 export async function action({ request, params, context }: Route.ActionArgs) {
   const { formId } = params;
   const db = context.cloudflare.env.DB;
+  const rateLimiter = (context.cloudflare.env as { FORM_SUBMISSION_LIMITER?: RateLimiterBinding })
+    .FORM_SUBMISSION_LIMITER;
+  const secret = (context.cloudflare.env as CloudflareEnvWithSecret).BETTER_AUTH_SECRET;
 
   // Determine if this is a JSON request (used throughout)
   const contentType = request.headers.get("content-type") || "";
@@ -39,20 +59,36 @@ export async function action({ request, params, context }: Route.ActionArgs) {
     contentType.includes("application/json");
 
   try {
-    // Check if form exists
-    const form = await db
-      .prepare("SELECT id FROM forms WHERE id = ?")
-      .bind(formId)
-      .first();
-
-    if (!form) {
+    if (!secret) {
       if (isJsonRequest) {
         return data(
-          { success: false, error: "Form not found" },
-          { status: 404, headers: corsHeaders }
+          { success: false, error: "Server configuration error" },
+          { status: 500, headers: corsHeaders }
         );
       }
-      return redirect("/error?error=form_not_found");
+      return redirect("/error?error=internal_error");
+    }
+
+    if (rateLimiter) {
+      const rateLimitResult = await rateLimiter.limit({
+        key: getRateLimitKey(request, formId),
+      });
+
+      if (!rateLimitResult.success) {
+        if (isJsonRequest) {
+          return data(
+            { success: false, error: "Rate limit exceeded. Please try again in a minute." },
+            {
+              status: 429,
+              headers: {
+                ...corsHeaders,
+                "Retry-After": "60",
+              },
+            }
+          );
+        }
+        return redirect("/error?error=rate_limited");
+      }
     }
 
     // Parse request body based on content type
@@ -76,6 +112,52 @@ export async function action({ request, params, context }: Route.ActionArgs) {
       return redirect("/error?error=unsupported_content_type");
     }
 
+    const providedApiKey = extractApiKey(request, submissionData);
+    if (!providedApiKey) {
+      if (isJsonRequest) {
+        return data(
+          { success: false, error: "Missing API key" },
+          { status: 401, headers: corsHeaders }
+        );
+      }
+      return redirect("/error?error=invalid_api_key");
+    }
+
+    const apiKeyHash = await hashApiKey(providedApiKey, secret);
+    const matchedApiKey = await db
+      .prepare("SELECT id FROM api_keys WHERE key_hash = ?")
+      .bind(apiKeyHash)
+      .first<{ id: string }>();
+
+    if (!matchedApiKey) {
+      if (isJsonRequest) {
+        return data(
+          { success: false, error: "Invalid API key" },
+          { status: 401, headers: corsHeaders }
+        );
+      }
+      return redirect("/error?error=invalid_api_key");
+    }
+
+    // Remove API key data from stored submission payload
+    delete submissionData.api_key;
+
+    // Check if form exists
+    const form = await db
+      .prepare("SELECT id FROM forms WHERE id = ?")
+      .bind(formId)
+      .first();
+
+    if (!form) {
+      if (isJsonRequest) {
+        return data(
+          { success: false, error: "Form not found" },
+          { status: 404, headers: corsHeaders }
+        );
+      }
+      return redirect("/error?error=form_not_found");
+    }
+
     // Generate submission ID and timestamp
     const submissionId = crypto.randomUUID();
     const createdAt = Date.now();
@@ -83,9 +165,20 @@ export async function action({ request, params, context }: Route.ActionArgs) {
     // Store submission in database
     await db
       .prepare(
-        "INSERT INTO submissions (id, form_id, data, created_at) VALUES (?, ?, ?, ?)"
+        "INSERT INTO submissions (id, form_id, data, created_at, api_key_id) VALUES (?, ?, ?, ?, ?)"
       )
-      .bind(submissionId, formId, JSON.stringify(submissionData), createdAt)
+      .bind(
+        submissionId,
+        formId,
+        JSON.stringify(submissionData),
+        createdAt,
+        matchedApiKey.id
+      )
+      .run();
+
+    await db
+      .prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?")
+      .bind(createdAt, matchedApiKey.id)
       .run();
 
     // Send email notification asynchronously (don't await to avoid blocking response)

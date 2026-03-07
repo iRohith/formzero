@@ -22,7 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu"
 import { SettingsDialog } from "#/components/settings-dialog"
-import type { Settings as SettingsType } from "#/types/settings"
+import type { ApiKeySummary, Settings as SettingsType } from "#/types/settings"
 
 type AppSidebarProps = {
   forms: Form[]
@@ -36,6 +36,7 @@ export function AppSidebar({ forms, user, ...props }: AppSidebarProps) {
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settings, setSettings] = useState<SettingsType | null>(null)
+  const [apiKeys, setApiKeys] = useState<ApiKeySummary[]>([])
 
   // Fetch settings when dialog opens
   useEffect(() => {
@@ -48,6 +49,9 @@ export function AppSidebar({ forms, user, ...props }: AppSidebarProps) {
   useEffect(() => {
     if (settingsFetcher.data?.settings) {
       setSettings(settingsFetcher.data.settings)
+    }
+    if (settingsFetcher.data?.apiKeys) {
+      setApiKeys(settingsFetcher.data.apiKeys)
     }
   }, [settingsFetcher.data])
 
@@ -104,6 +108,7 @@ export function AppSidebar({ forms, user, ...props }: AppSidebarProps) {
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         settings={settings}
+        apiKeys={apiKeys}
       />
     </Sidebar>
   )

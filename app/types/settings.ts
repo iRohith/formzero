@@ -14,3 +14,12 @@ export type EmailConfig = {
   smtp_host: string
   smtp_port: number
 }
+
+export type ApiKeySummary = {
+  id: string
+  name: string
+  key_prefix: string
+  created_at: number
+  updated_at: number
+  last_used_at: number | null
+}

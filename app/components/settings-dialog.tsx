@@ -5,14 +5,14 @@ import { Input } from "#/components/ui/input"
 import { Label } from "#/components/ui/label"
 import { ResultButton } from "#/components/result-button"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "#/components/ui/tooltip"
-import { Mail, Lock, Server } from "lucide-react"
+import { Mail, Lock, Server, Copy, Trash2, RotateCcw } from "lucide-react"
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from "#/components/ui/dialog"
-import type { Settings } from "#/types/settings"
+import type { ApiKeySummary, Settings } from "#/types/settings"
 
 // SMTP configurations for common email providers
 const SMTP_CONFIGS: Record<string, { host: string; port: number; secure: boolean; hint: string }> = {
@@ -53,22 +53,36 @@ function getEmailDomain(email: string): string | null {
   return match ? match[1].toLowerCase() : null
 }
 
+function formatTimestamp(timestamp: number | null) {
+  if (!timestamp) {
+    return "Never"
+  }
+
+  return new Date(timestamp).toLocaleString()
+}
+
 type SettingsDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   settings: Settings | null
+  apiKeys: ApiKeySummary[]
 }
 
-export function SettingsDialog({ open, onOpenChange, settings }: SettingsDialogProps) {
+export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: SettingsDialogProps) {
   const fetcher = useFetcher()
   const testFetcher = useFetcher()
   const clearFetcher = useFetcher()
+  const apiKeyFetcher = useFetcher()
 
   // Initialize with user's email if settings don't exist yet
   const [email, setEmail] = useState(settings?.notification_email || "")
   const [password, setPassword] = useState(settings?.notification_email_password || "")
   const [smtpHost, setSmtpHost] = useState(settings?.smtp_host || "")
   const [smtpPort, setSmtpPort] = useState(settings?.smtp_port?.toString() || "")
+
+  const [apiKeyName, setApiKeyName] = useState("")
+  const [visibleApiKey, setVisibleApiKey] = useState<string | null>(null)
+  const [managedApiKeys, setManagedApiKeys] = useState<ApiKeySummary[]>(apiKeys)
 
   // Initialize emailDomain and smtpConfig from settings on mount
   const initialEmail = settings?.notification_email || ""
@@ -89,6 +103,10 @@ export function SettingsDialog({ open, onOpenChange, settings }: SettingsDialogP
       setSmtpPort(settings.smtp_port?.toString() || "")
     }
   }, [settings])
+
+  useEffect(() => {
+    setManagedApiKeys(apiKeys)
+  }, [apiKeys])
 
   // Auto-detect SMTP settings based on email (debounced)
   useEffect(() => {
@@ -129,6 +147,8 @@ export function SettingsDialog({ open, onOpenChange, settings }: SettingsDialogP
   const isClearing = clearFetcher.state === "submitting"
   const isCleared = clearFetcher.state === "idle" && clearFetcher.data?.success
 
+  const isMutatingApiKey = apiKeyFetcher.state === "submitting"
+
   useEffect(() => {
     if (testSuccess) {
       setTestPassed(true)
@@ -153,6 +173,40 @@ export function SettingsDialog({ open, onOpenChange, settings }: SettingsDialogP
     }
   }, [clearFetcher.state, clearFetcher.data])
 
+  useEffect(() => {
+    if (apiKeyFetcher.state !== "idle" || !apiKeyFetcher.data?.success) {
+      return
+    }
+
+    if (apiKeyFetcher.data.intent === "create_api_key") {
+      setVisibleApiKey(apiKeyFetcher.data.plaintextKey)
+      setApiKeyName("")
+      setManagedApiKeys((previous) => [apiKeyFetcher.data.apiKey, ...previous])
+      return
+    }
+
+    if (apiKeyFetcher.data.intent === "delete_api_key") {
+      setManagedApiKeys((previous) => previous.filter((key) => key.id !== apiKeyFetcher.data.keyId))
+      return
+    }
+
+    if (apiKeyFetcher.data.intent === "refresh_api_key") {
+      setVisibleApiKey(apiKeyFetcher.data.plaintextKey)
+      setManagedApiKeys((previous) =>
+        previous.map((key) =>
+          key.id === apiKeyFetcher.data.apiKey.id
+            ? {
+                ...key,
+                key_prefix: apiKeyFetcher.data.apiKey.key_prefix,
+                updated_at: apiKeyFetcher.data.apiKey.updated_at,
+                last_used_at: null,
+              }
+            : key
+        )
+      )
+    }
+  }, [apiKeyFetcher.state, apiKeyFetcher.data])
+
   const handleTestEmail = () => {
     setTestResultValid(true)
 
@@ -173,6 +227,47 @@ export function SettingsDialog({ open, onOpenChange, settings }: SettingsDialogP
       method: "delete",
       action: "/settings/notifications"
     })
+  }
+
+  const handleCreateApiKey = () => {
+    const formData = new FormData()
+    formData.append("intent", "create_api_key")
+    formData.append("name", apiKeyName)
+
+    apiKeyFetcher.submit(formData, {
+      method: "post",
+      action: "/settings/notifications"
+    })
+  }
+
+  const handleDeleteApiKey = (keyId: string) => {
+    const formData = new FormData()
+    formData.append("intent", "delete_api_key")
+    formData.append("keyId", keyId)
+
+    apiKeyFetcher.submit(formData, {
+      method: "post",
+      action: "/settings/notifications"
+    })
+  }
+
+  const handleRefreshApiKey = (keyId: string) => {
+    const formData = new FormData()
+    formData.append("intent", "refresh_api_key")
+    formData.append("keyId", keyId)
+
+    apiKeyFetcher.submit(formData, {
+      method: "post",
+      action: "/settings/notifications"
+    })
+  }
+
+  const handleCopyApiKey = async () => {
+    if (!visibleApiKey) {
+      return
+    }
+
+    await navigator.clipboard.writeText(visibleApiKey)
   }
 
   return (
@@ -342,6 +437,102 @@ export function SettingsDialog({ open, onOpenChange, settings }: SettingsDialogP
                 )}
               </div>
             </fetcher.Form>
+          </CardContent>
+        </Card>
+
+        <Card className="w-full">
+          <CardHeader>
+            <CardTitle>API Keys</CardTitle>
+            <CardDescription>
+              Create and manage keys used for form submissions. Keys are shown only once when created or refreshed.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Input
+                placeholder="Key name (e.g. website-contact-form)"
+                value={apiKeyName}
+                onChange={(event) => setApiKeyName(event.target.value)}
+              />
+              <ResultButton
+                type="button"
+                isSubmitting={isMutatingApiKey}
+                isSuccess={false}
+                loadingText="Creating..."
+                disabled={!apiKeyName.trim()}
+                onClick={handleCreateApiKey}
+                className="w-full sm:w-auto"
+              >
+                Create Key
+              </ResultButton>
+            </div>
+
+            {apiKeyFetcher.state === "idle" && apiKeyFetcher.data?.error && (
+              <p className="text-sm text-destructive">{apiKeyFetcher.data.error}</p>
+            )}
+
+            {visibleApiKey && (
+              <div className="rounded-md border p-3 space-y-2">
+                <p className="text-sm font-medium">New API key</p>
+                <code className="block rounded bg-muted px-2 py-1 text-xs break-all">{visibleApiKey}</code>
+                <div className="flex justify-end">
+                  <ResultButton
+                    type="button"
+                    variant="outline"
+                    isSubmitting={false}
+                    isSuccess={false}
+                    onClick={handleCopyApiKey}
+                    className="w-full sm:w-auto"
+                  >
+                    <Copy className="h-4 w-4" />
+                    Copy Key
+                  </ResultButton>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {managedApiKeys.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No API keys yet. Create one to enable form submissions.</p>
+              ) : (
+                managedApiKeys.map((key) => (
+                  <div key={key.id} className="rounded-md border p-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium">{key.name}</p>
+                      <p className="text-xs text-muted-foreground">Prefix: {key.key_prefix}...</p>
+                      <p className="text-xs text-muted-foreground">Created: {formatTimestamp(key.created_at)}</p>
+                      <p className="text-xs text-muted-foreground">Last used: {formatTimestamp(key.last_used_at)}</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <ResultButton
+                        type="button"
+                        variant="outline"
+                        isSubmitting={false}
+                        isSuccess={false}
+                        disabled={isMutatingApiKey}
+                        onClick={() => handleRefreshApiKey(key.id)}
+                        className="w-full sm:w-auto"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                        Refresh
+                      </ResultButton>
+                      <ResultButton
+                        type="button"
+                        variant="outline"
+                        isSubmitting={false}
+                        isSuccess={false}
+                        disabled={isMutatingApiKey}
+                        onClick={() => handleDeleteApiKey(key.id)}
+                        className="w-full sm:w-auto text-destructive hover:text-destructive"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        Delete
+                      </ResultButton>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </CardContent>
         </Card>
       </DialogContent>

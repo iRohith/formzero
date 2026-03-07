@@ -13,6 +13,14 @@ const errorMessages = {
     title: "Unsupported Format",
     description: "The format of your submission is not supported. Please check your form configuration.",
   },
+  rate_limited: {
+    title: "Too Many Requests",
+    description: "This form is receiving too many submissions right now. Please wait a minute and try again.",
+  },
+  invalid_api_key: {
+    title: "Unauthorized Submission",
+    description: "This form requires a valid API key. Please update your integration and try again.",
+  },
 } as const;
 
 export function meta({}: Route.MetaArgs) {
