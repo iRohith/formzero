@@ -1,5 +1,5 @@
 import type { ColumnDef } from "@tanstack/react-table"
-import { ArrowUpDown } from "lucide-react"
+import { ArrowUpDown, Check, Eye, EyeOff, X } from "lucide-react"
 import { formatDistanceToNow } from "date-fns"
 import { Button } from "#/components/ui/button"
 import {
@@ -14,6 +14,8 @@ export type Submission = {
   form_id: string
   data: Record<string, any>
   created_at: number
+  is_read: number
+  is_done: number
 }
 
 export type SubmissionFieldType = "string" | "number" | "boolean" | "date"
@@ -93,10 +95,61 @@ export function inferFieldTypes(submissions: Submission[]): Record<string, Submi
   return types
 }
 
-export function createColumns(submissions: Submission[]): ColumnDef<Submission>[] {
+type CreateColumnsOptions = {
+  statusUpdating?: boolean
+  onToggleRead?: (submission: Submission, nextValue: boolean) => void
+  onToggleDone?: (submission: Submission, nextValue: boolean) => void
+}
+
+export function createColumns(
+  submissions: Submission[],
+  options?: CreateColumnsOptions,
+): ColumnDef<Submission>[] {
   const fieldTypes = inferFieldTypes(submissions)
 
-  // Time column comes first
+  const readColumn: ColumnDef<Submission> = {
+    id: "is_read",
+    enableSorting: false,
+    header: "Read",
+    cell: ({ row }) => {
+      const isRead = !!row.original.is_read
+      return (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          disabled={options?.statusUpdating}
+          onClick={() => options?.onToggleRead?.(row.original, !isRead)}
+          className={isRead ? "text-green-600" : "text-muted-foreground"}
+        >
+          {isRead ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+        </Button>
+      )
+    },
+  }
+
+  const doneColumn: ColumnDef<Submission> = {
+    id: "is_done",
+    enableSorting: false,
+    header: "Done",
+    cell: ({ row }) => {
+      const isDone = !!row.original.is_done
+      return (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          disabled={options?.statusUpdating}
+          onClick={() => options?.onToggleDone?.(row.original, !isDone)}
+          className={isDone ? "text-green-600" : "text-muted-foreground"}
+        >
+          {isDone ? <Check className="h-4 w-4" /> : <X className="h-4 w-4" />}
+        </Button>
+      )
+    },
+  }
+
+  // Time column comes after status columns
   const timeColumn: ColumnDef<Submission> = {
     accessorKey: "created_at",
     header: ({ column }) => {
@@ -192,5 +245,5 @@ export function createColumns(submissions: Submission[]): ColumnDef<Submission>[
     }
   })
 
-  return [timeColumn, ...dataColumns]
+  return [readColumn, doneColumn, timeColumn, ...dataColumns]
 }

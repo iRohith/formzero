@@ -35,6 +35,14 @@ import { useEffect } from "react";
 import type { SubmissionFieldType } from "./forms.$formId.submissions/columns";
 
 const PAGE_SIZE = 50;
+const MAX_FILTERS = 6;
+
+type SubmissionFilter = {
+  field: string;
+  type: SubmissionFieldType;
+  operator: string;
+  value?: string;
+};
 
 function parsePositiveInt(value: string | null, fallback: number) {
   if (!value) return fallback;
@@ -54,6 +62,35 @@ function normalizeFieldType(value: string | null): SubmissionFieldType {
   return "string";
 }
 
+function parseFilters(raw: string | null): SubmissionFilter[] {
+  if (!raw) return [];
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+
+    return parsed
+      .slice(0, MAX_FILTERS)
+      .filter((item): item is SubmissionFilter => {
+        return (
+          item &&
+          typeof item === "object" &&
+          typeof item.field === "string" &&
+          typeof item.operator === "string"
+        );
+      })
+      .map((item) => ({
+        field: item.field.trim(),
+        type: normalizeFieldType(item.type || null),
+        operator: item.operator.trim(),
+        value: typeof item.value === "string" ? item.value : "",
+      }))
+      .filter((item) => item.field && item.operator && isSafeFieldName(item.field));
+  } catch {
+    return [];
+  }
+}
+
 export const meta: Route.MetaFunction = () => {
   return [
     { title: `Submissions | FormZero` },
@@ -66,10 +103,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
   const database = context.cloudflare.env.DB;
   const url = new URL(request.url);
   const search = (url.searchParams.get("search") || "").trim();
-  const filterField = (url.searchParams.get("filterField") || "").trim();
-  const filterOperator = (url.searchParams.get("filterOperator") || "").trim();
-  const filterValue = (url.searchParams.get("filterValue") || "").trim();
-  const filterType = normalizeFieldType(url.searchParams.get("filterType"));
+  const filters = parseFilters(url.searchParams.get("filters"));
   const page = parsePositiveInt(url.searchParams.get("page"), 1);
 
   await requireAuth(request, database);
@@ -82,7 +116,44 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     whereParams.push(`%${search.toLowerCase()}%`);
   }
 
-  if (filterField && filterOperator && isSafeFieldName(filterField)) {
+  for (const filter of filters) {
+    const filterField = filter.field;
+    const filterOperator = filter.operator;
+    const filterType = filter.type;
+    const filterValue = (filter.value || "").trim();
+
+    if (
+      (filterField === "is_read" || filterField === "is_done") &&
+      filterType === "boolean"
+    ) {
+      if (filterOperator === "is_true") {
+        whereClauses.push(`${filterField} = 1`);
+      } else if (filterOperator === "is_false") {
+        whereClauses.push(`${filterField} = 0`);
+      }
+      continue;
+    }
+
+    if (filterField === "created_at" && filterType === "date" && filterValue) {
+      if (filterOperator === "eq") {
+        whereClauses.push("created_at = unixepoch(?) * 1000");
+        whereParams.push(filterValue);
+      } else if (filterOperator === "gt") {
+        whereClauses.push("created_at > unixepoch(?) * 1000");
+        whereParams.push(filterValue);
+      } else if (filterOperator === "gte") {
+        whereClauses.push("created_at >= unixepoch(?) * 1000");
+        whereParams.push(filterValue);
+      } else if (filterOperator === "lt") {
+        whereClauses.push("created_at < unixepoch(?) * 1000");
+        whereParams.push(filterValue);
+      } else if (filterOperator === "lte") {
+        whereClauses.push("created_at <= unixepoch(?) * 1000");
+        whereParams.push(filterValue);
+      }
+      continue;
+    }
+
     const jsonPath = `$.${filterField}`;
 
     if (filterType === "number" && filterValue) {
@@ -165,7 +236,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 
   const submissions = await database
     .prepare(
-      `SELECT id, form_id, data, created_at
+      `SELECT id, form_id, data, created_at, COALESCE(is_read, 0) as is_read, COALESCE(is_done, 0) as is_done
        FROM submissions
        WHERE ${whereSql}
        ORDER BY created_at DESC
@@ -181,6 +252,8 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
       form_id: row.form_id,
       data: JSON.parse(row.data),
       created_at: row.created_at,
+      is_read: row.is_read,
+      is_done: row.is_done,
     }),
   );
 
@@ -260,10 +333,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     chartData: dailySubmissions,
     query: {
       search,
-      filterField,
-      filterOperator,
-      filterValue,
-      filterType,
+      filters,
       page: currentPage,
       pageSize: PAGE_SIZE,
       total,
@@ -273,7 +343,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 }
 
 export async function action({ request, params, context }: Route.ActionArgs) {
-  if (request.method !== "DELETE") {
+  if (request.method !== "DELETE" && request.method !== "POST") {
     return data(
       { success: false, error: "Method not allowed" },
       { status: 405 },
@@ -285,6 +355,68 @@ export async function action({ request, params, context }: Route.ActionArgs) {
   await requireAuth(request, database);
 
   try {
+    if (request.method === "POST") {
+      const formData = await request.formData();
+      const intent = formData.get("intent");
+
+      if (intent !== "update_status") {
+        return data(
+          { success: false, error: "Unsupported intent" },
+          { status: 400 },
+        );
+      }
+
+      const submissionId = formData.get("submissionId");
+      const field = formData.get("field");
+      const value = formData.get("value");
+
+      if (
+        typeof submissionId !== "string" ||
+        typeof field !== "string" ||
+        typeof value !== "string"
+      ) {
+        return data(
+          { success: false, error: "Invalid status update payload" },
+          { status: 400 },
+        );
+      }
+
+      if (field !== "is_read" && field !== "is_done") {
+        return data(
+          { success: false, error: "Invalid status field" },
+          { status: 400 },
+        );
+      }
+
+      if (value !== "0" && value !== "1") {
+        return data(
+          { success: false, error: "Invalid status value" },
+          { status: 400 },
+        );
+      }
+
+      const numericValue = value === "1" ? 1 : 0;
+      const query =
+        field === "is_read"
+          ? "UPDATE submissions SET is_read = ? WHERE id = ? AND form_id = ?"
+          : "UPDATE submissions SET is_done = ? WHERE id = ? AND form_id = ?";
+
+      await database
+        .prepare(query)
+        .bind(numericValue, submissionId, formId)
+        .run();
+
+      return data(
+        {
+          success: true,
+          submissionId,
+          field,
+          value: numericValue,
+        },
+        { status: 200 },
+      );
+    }
+
     const formData = await request.formData();
     const idsRaw = formData.get("ids");
     const parsedIds = typeof idsRaw === "string" ? JSON.parse(idsRaw) : [];
@@ -339,11 +471,35 @@ const chartConfig = {
 export default function SubmissionsPage() {
   const { submissions, stats, chartData, query } = useLoaderData<typeof loader>();
   const deleteFetcher = useFetcher<typeof action>();
+  const statusFetcher = useFetcher<typeof action>();
   const revalidator = useRevalidator();
 
   // Generate columns based on submission data
-  const columns = createColumns(submissions);
-  const fieldTypes = inferFieldTypes(submissions);
+  const columns = createColumns(submissions, {
+    statusUpdating: statusFetcher.state === "submitting",
+    onToggleRead: (submission, nextValue) => {
+      const formData = new FormData();
+      formData.append("intent", "update_status");
+      formData.append("submissionId", submission.id);
+      formData.append("field", "is_read");
+      formData.append("value", nextValue ? "1" : "0");
+      statusFetcher.submit(formData, { method: "post" });
+    },
+    onToggleDone: (submission, nextValue) => {
+      const formData = new FormData();
+      formData.append("intent", "update_status");
+      formData.append("submissionId", submission.id);
+      formData.append("field", "is_done");
+      formData.append("value", nextValue ? "1" : "0");
+      statusFetcher.submit(formData, { method: "post" });
+    },
+  });
+  const fieldTypes: Record<string, SubmissionFieldType> = {
+    ...inferFieldTypes(submissions),
+    created_at: "date",
+    is_read: "boolean",
+    is_done: "boolean",
+  };
 
   const handleDeleteSelected = (ids: string[]) => {
     const formData = new FormData();
@@ -356,6 +512,12 @@ export default function SubmissionsPage() {
       revalidator.revalidate();
     }
   }, [deleteFetcher.state, deleteFetcher.data, revalidator]);
+
+  useEffect(() => {
+    if (statusFetcher.state === "idle" && statusFetcher.data?.success) {
+      revalidator.revalidate();
+    }
+  }, [statusFetcher.state, statusFetcher.data, revalidator]);
 
   return (
     <div className="flex flex-1 flex-col gap-2 min-w-0">
@@ -478,10 +640,7 @@ export default function SubmissionsPage() {
           data={submissions}
           fieldTypes={fieldTypes}
           search={query.search}
-          filterField={query.filterField}
-          filterOperator={query.filterOperator}
-          filterValue={query.filterValue}
-          filterType={query.filterType}
+          filters={query.filters}
           page={query.page}
           totalPages={query.totalPages}
           total={query.total}

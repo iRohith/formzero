@@ -39,6 +39,13 @@ type FilterOperator =
   | "is_true"
   | "is_false"
 
+export type TableFilter = {
+  field: string
+  type: SubmissionFieldType
+  operator: string
+  value?: string
+}
+
 type OperatorOption = { value: FilterOperator; label: string }
 
 const stringOperators: OperatorOption[] = [
@@ -143,10 +150,7 @@ interface DataTableProps<TData extends SubmissionRow, TValue> {
   data: TData[]
   fieldTypes: Record<string, SubmissionFieldType>
   search: string
-  filterField: string
-  filterOperator: string
-  filterValue: string
-  filterType: SubmissionFieldType
+  filters: TableFilter[]
   page: number
   totalPages: number
   total: number
@@ -159,10 +163,7 @@ export function DataTable<TData extends SubmissionRow, TValue>({
   data,
   fieldTypes,
   search,
-  filterField,
-  filterOperator,
-  filterValue,
-  filterType,
+  filters,
   page,
   totalPages,
   total,
@@ -181,26 +182,36 @@ export function DataTable<TData extends SubmissionRow, TValue>({
   const filterableFields = React.useMemo(() => Object.keys(fieldTypes).sort(), [fieldTypes])
 
   const [draftSearch, setDraftSearch] = React.useState(search)
-  const [draftField, setDraftField] = React.useState(filterField || filterableFields[0] || "")
-  const [draftType, setDraftType] = React.useState<SubmissionFieldType>(filterType)
-  const operators = getOperatorsForType(draftType)
-  const [draftOperator, setDraftOperator] = React.useState<string>(filterOperator || operators[0]?.value || "contains")
-  const [draftValue, setDraftValue] = React.useState(filterValue)
+  const [draftFilters, setDraftFilters] = React.useState<TableFilter[]>(
+    filters.length > 0
+      ? filters
+      : filterableFields.length > 0
+        ? [{
+            field: filterableFields[0],
+            type: fieldTypes[filterableFields[0]] || "string",
+            operator: getOperatorsForType(fieldTypes[filterableFields[0]] || "string")[0].value,
+            value: "",
+          }]
+        : [],
+  )
 
   React.useEffect(() => {
     setDraftSearch(search)
-    setDraftField(filterField || filterableFields[0] || "")
-    setDraftType(filterType)
-    setDraftOperator(filterOperator || getOperatorsForType(filterType)[0]?.value || "contains")
-    setDraftValue(filterValue)
-  }, [search, filterField, filterOperator, filterValue, filterType, filterableFields])
-
-  React.useEffect(() => {
-    const validOperators = getOperatorsForType(draftType)
-    if (!validOperators.some((operator) => operator.value === draftOperator)) {
-      setDraftOperator(validOperators[0]?.value || "contains")
+    if (filters.length > 0) {
+      setDraftFilters(filters)
+    } else if (filterableFields.length > 0) {
+      const firstField = filterableFields[0]
+      const firstType = fieldTypes[firstField] || "string"
+      setDraftFilters([{
+        field: firstField,
+        type: firstType,
+        operator: getOperatorsForType(firstType)[0].value,
+        value: "",
+      }])
+    } else {
+      setDraftFilters([])
     }
-  }, [draftType, draftOperator])
+  }, [search, filters, filterableFields, fieldTypes])
 
   React.useEffect(() => {
     setRowSelection({})
@@ -242,32 +253,77 @@ export function DataTable<TData extends SubmissionRow, TValue>({
     navigate(`?${next.toString()}`)
   }
 
+  const addFilter = () => {
+    if (filterableFields.length === 0 || draftFilters.length >= 6) return
+    const defaultField = filterableFields[0]
+    const defaultType = fieldTypes[defaultField] || "string"
+    setDraftFilters((previous) => [
+      ...previous,
+      {
+        field: defaultField,
+        type: defaultType,
+        operator: getOperatorsForType(defaultType)[0].value,
+        value: "",
+      },
+    ])
+  }
+
+  const removeFilter = (index: number) => {
+    setDraftFilters((previous) => previous.filter((_, idx) => idx !== index))
+  }
+
+  const updateFilter = (index: number, patch: Partial<TableFilter>) => {
+    setDraftFilters((previous) => {
+      return previous.map((filter, idx) => {
+        if (idx !== index) return filter
+        const next = { ...filter, ...patch }
+        if (patch.type) {
+          next.operator = getOperatorsForType(patch.type)[0].value
+          next.value = ""
+        }
+        return next
+      })
+    })
+  }
+
   const applyFilters = () => {
-    const normalizedType: SubmissionFieldType = fieldTypes[draftField] || draftType || "string"
+    const normalizedFilters = draftFilters
+      .filter((filter) => filter.field && filter.operator)
+      .map((filter) => {
+        const type = fieldTypes[filter.field] || filter.type || "string"
+        return {
+          field: filter.field,
+          type,
+          operator: filter.operator,
+          value: type === "boolean" ? "" : (filter.value || "").trim(),
+        } satisfies TableFilter
+      })
+
     updateQueryParams({
       search: draftSearch.trim() || null,
-      filterField: draftField || null,
-      filterType: draftField ? normalizedType : null,
-      filterOperator: draftField ? draftOperator : null,
-      filterValue: normalizedType === "boolean" ? null : draftValue.trim() || null,
+      filters: normalizedFilters.length > 0 ? JSON.stringify(normalizedFilters) : null,
       page: "1",
     })
   }
 
   const clearFilters = () => {
     setDraftSearch("")
-    setDraftField(filterableFields[0] || "")
-    const nextType = fieldTypes[filterableFields[0]] || "string"
-    setDraftType(nextType)
-    setDraftOperator(getOperatorsForType(nextType)[0]?.value || "contains")
-    setDraftValue("")
+    if (filterableFields.length > 0) {
+      const firstField = filterableFields[0]
+      const firstType = fieldTypes[firstField] || "string"
+      setDraftFilters([{
+        field: firstField,
+        type: firstType,
+        operator: getOperatorsForType(firstType)[0].value,
+        value: "",
+      }])
+    } else {
+      setDraftFilters([])
+    }
 
     updateQueryParams({
       search: null,
-      filterField: null,
-      filterType: null,
-      filterOperator: null,
-      filterValue: null,
+      filters: null,
       page: "1",
     })
   }
@@ -380,44 +436,77 @@ export function DataTable<TData extends SubmissionRow, TValue>({
           </Button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={draftField}
-            onChange={(event) => {
-              const nextField = event.target.value
-              const nextType = fieldTypes[nextField] || "string"
-              setDraftField(nextField)
-              setDraftType(nextType)
-            }}
-            className="h-9 rounded-md border border-input bg-background px-3 text-sm"
-          >
-            {filterableFields.map((field) => (
-              <option key={field} value={field}>
-                {field}
-              </option>
-            ))}
-          </select>
+        <div className="space-y-2">
+          {draftFilters.map((filter, index) => {
+            const operators = getOperatorsForType(filter.type)
+            const canRemove = draftFilters.length > 1
 
-          <select
-            value={draftOperator}
-            onChange={(event) => setDraftOperator(event.target.value)}
-            className="h-9 rounded-md border border-input bg-background px-3 text-sm"
-          >
-            {operators.map((operator) => (
-              <option key={operator.value} value={operator.value}>
-                {operator.label}
-              </option>
-            ))}
-          </select>
+            return (
+              <div key={`${filter.field}-${index}`} className="flex flex-wrap items-center gap-2">
+                <select
+                  value={filter.field}
+                  onChange={(event) => {
+                    const nextField = event.target.value
+                    const nextType = fieldTypes[nextField] || "string"
+                    updateFilter(index, {
+                      field: nextField,
+                      type: nextType,
+                    })
+                  }}
+                  className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  {filterableFields.map((field) => (
+                    <option key={field} value={field}>
+                      {field}
+                    </option>
+                  ))}
+                </select>
 
-          {draftType !== "boolean" && (
-            <Input
-              placeholder={draftType === "date" ? "e.g. 2026-03-07" : "Filter value"}
-              value={draftValue}
-              onChange={(event) => setDraftValue(event.target.value)}
-              className="w-full sm:max-w-xs"
-            />
-          )}
+                <select
+                  value={filter.operator}
+                  onChange={(event) => updateFilter(index, { operator: event.target.value as FilterOperator })}
+                  className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  {operators.map((operator) => (
+                    <option key={operator.value} value={operator.value}>
+                      {operator.label}
+                    </option>
+                  ))}
+                </select>
+
+                {filter.type !== "boolean" && (
+                  <Input
+                    placeholder={filter.type === "date" ? "e.g. 2026-03-07" : "Filter value"}
+                    value={filter.value || ""}
+                    onChange={(event) => updateFilter(index, { value: event.target.value })}
+                    className="w-full sm:max-w-xs"
+                  />
+                )}
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 text-xs"
+                  disabled={!canRemove}
+                  onClick={() => removeFilter(index)}
+                >
+                  Remove
+                </Button>
+              </div>
+            )
+          })}
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-9 text-xs"
+            onClick={addFilter}
+            disabled={draftFilters.length >= 6 || filterableFields.length === 0}
+          >
+            Add Filter
+          </Button>
         </div>
       </div>
 
