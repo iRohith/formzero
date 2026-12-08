@@ -1,6 +1,139 @@
 import nodemailer from "nodemailer"
-import type { EmailConfig } from "#/types/settings"
+import type { EmailConfig, Settings } from "#/types/settings"
 import type { SubmissionEmailData } from "#/types/submission"
+
+type EmailMessage = {
+  subject: string
+  text: string
+  html: string
+  /** Lets the provider drop duplicate sends of the same message */
+  idempotencyKey?: string
+}
+
+/**
+ * Builds a complete email config from saved settings, or null when the
+ * active provider is not fully configured
+ */
+export function emailConfigFromSettings(
+  settings: Partial<Settings> | null | undefined
+): EmailConfig | null {
+  if (!settings?.notification_email) return null
+
+  if (settings.email_provider === "resend") {
+    if (!settings.resend_api_key || !settings.resend_from) return null
+    return {
+      provider: "resend",
+      notification_email: settings.notification_email,
+      resend_api_key: settings.resend_api_key,
+      resend_from: settings.resend_from,
+    }
+  }
+
+  if (!settings.notification_email_password || !settings.smtp_host || !settings.smtp_port) {
+    return null
+  }
+  return {
+    provider: "smtp",
+    notification_email: settings.notification_email,
+    notification_email_password: settings.notification_email_password,
+    smtp_host: settings.smtp_host,
+    smtp_port: settings.smtp_port,
+  }
+}
+
+/**
+ * Reads an email config from the settings form, or null when a field
+ * required by the chosen provider is missing
+ */
+export function emailConfigFromForm(formData: FormData): EmailConfig | null {
+  const field = (name: string) => ((formData.get(name) as string | null) ?? "").trim()
+  const port = parseInt(field("smtp_port"), 10)
+
+  return emailConfigFromSettings({
+    email_provider: field("email_provider") === "resend" ? "resend" : "smtp",
+    notification_email: field("notification_email"),
+    notification_email_password: formData.get("notification_email_password") as string | null,
+    smtp_host: field("smtp_host"),
+    smtp_port: Number.isNaN(port) ? null : port,
+    resend_api_key: field("resend_api_key"),
+    resend_from: field("resend_from"),
+  })
+}
+
+/**
+ * Sends a message to the configured notification address through the
+ * configured provider. Throws on failure.
+ */
+async function deliver(config: EmailConfig, message: EmailMessage): Promise<{ messageId?: string }> {
+  if (config.provider === "resend") {
+    return sendWithResend(config, message)
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: config.smtp_host,
+    port: config.smtp_port,
+    auth: {
+      user: config.notification_email,
+      pass: config.notification_email_password,
+    },
+  })
+
+  const info = await transporter.sendMail({
+    from: config.notification_email,
+    to: config.notification_email,
+    subject: message.subject,
+    text: message.text,
+    html: message.html,
+  })
+
+  return { messageId: info.messageId }
+}
+
+/**
+ * Sends through the Resend HTTP API (https://resend.com/docs/api-reference/emails/send-email)
+ */
+async function sendWithResend(
+  config: Extract<EmailConfig, { provider: "resend" }>,
+  message: EmailMessage
+): Promise<{ messageId?: string }> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${config.resend_api_key}`,
+    "Content-Type": "application/json",
+    "User-Agent": "formzero",
+  }
+  if (message.idempotencyKey) {
+    headers["Idempotency-Key"] = message.idempotencyKey
+  }
+
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      from: config.resend_from,
+      to: [config.notification_email],
+      subject: message.subject,
+      text: message.text,
+      html: message.html,
+    }),
+  })
+
+  const body = (await response.json().catch(() => null)) as
+    | { id?: string; message?: string; name?: string }
+    | null
+
+  if (!response.ok) {
+    throw new ResendError(response.status, body?.message || response.statusText)
+  }
+
+  return { messageId: body?.id }
+}
+
+class ResendError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+    this.name = "ResendError"
+  }
+}
 
 /**
  * Sends a test email to verify SMTP settings
@@ -8,23 +141,12 @@ import type { SubmissionEmailData } from "#/types/submission"
 export async function sendTestEmail(
   config: EmailConfig
 ): Promise<{ success: boolean; error?: string; messageId?: string }> {
-  try {
-    // Create nodemailer transporter
-    const transporter = nodemailer.createTransport({
-      host: config.smtp_host,
-      port: config.smtp_port,
-      auth: {
-        user: config.notification_email,
-        pass: config.notification_email_password,
-      },
-    })
+  const providerName = config.provider === "resend" ? "Resend" : "SMTP"
 
-    // Send test email
-    const info = await transporter.sendMail({
-      from: config.notification_email,
-      to: config.notification_email,
+  try {
+    const info = await deliver(config, {
       subject: "FormZero - Test Email",
-      text: "This is a test email from FormZero. Your SMTP settings are working correctly!",
+      text: `This is a test email from FormZero. Your ${providerName} settings are working correctly!`,
       html: `
 <!DOCTYPE html>
 <html>
@@ -55,7 +177,7 @@ export async function sendTestEmail(
                 This is a test email from <strong>FormZero</strong>.
               </p>
               <p style="margin: 0; color: #252525; font-size: 16px; line-height: 1.6;">
-                Your SMTP settings are working correctly!
+                Your ${providerName} settings are working correctly!
               </p>
             </td>
           </tr>
@@ -84,7 +206,11 @@ export async function sendTestEmail(
 
     // Provide more specific error message
     let errorMessage = "Failed to send test email"
-    if (error instanceof Error) {
+    if (error instanceof ResendError) {
+      errorMessage = error.status === 401 || error.status === 403
+        ? `Resend rejected the request: ${error.message}`
+        : error.message
+    } else if (error instanceof Error) {
       if (error.message.includes("Invalid login")) {
         errorMessage = "Invalid email or password"
       } else if (error.message.includes("ENOTFOUND") || error.message.includes("ECONNREFUSED")) {
@@ -106,16 +232,6 @@ export async function sendSubmissionNotification(
   submission: SubmissionEmailData
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    // Create nodemailer transporter
-    const transporter = nodemailer.createTransport({
-      host: config.smtp_host,
-      port: config.smtp_port,
-      auth: {
-        user: config.notification_email,
-        pass: config.notification_email_password,
-      },
-    })
-
     // Format the submission data for email display
     const submissionHtml = formatSubmissionData(submission.data)
     const submissionText = formatSubmissionDataText(submission.data)
@@ -127,9 +243,8 @@ export async function sendSubmissionNotification(
     })
 
     // Send email
-    await transporter.sendMail({
-      from: config.notification_email,
-      to: config.notification_email,
+    await deliver(config, {
+      idempotencyKey: `submission-${submission.id}`,
       subject: `New Submission for "${submission.formName}"`,
       text: `
 FormZero - New Form Submission

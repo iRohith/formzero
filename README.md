@@ -34,7 +34,7 @@ Use [FormZero](https://github.com/BohdanPetryshyn/formzero) for your next big th
 - **Analytics Dashboard** - View submission trends and stats
 - **Export CSV** - Download all submissions in one click
 - **Spam Protection** - Proof of Work CAPTCHA and honeypot fields (coming soon)
-- **Email Notifications** - Add your [Resend](http://resend.com) API key to receive notifications (coming soon)
+- **Email Notifications** - Get notified of new submissions over SMTP or with your [Resend](https://resend.com) API key
 
 <br/>
 

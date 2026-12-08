@@ -1,6 +1,6 @@
 import type { Route } from "./+types/settings.notifications.test"
 import { data } from "react-router"
-import { sendTestEmail } from "~/lib/email.server"
+import { emailConfigFromForm, sendTestEmail } from "~/lib/email.server"
 import { requireAuth } from "~/lib/require-auth.server"
 
 export async function action({ context, request }: Route.ActionArgs) {
@@ -16,15 +16,11 @@ export async function action({ context, request }: Route.ActionArgs) {
   }
 
   try {
-    // Parse form data
     const formData = await request.formData()
-    const notification_email = formData.get("notification_email") as string
-    const notification_email_password = formData.get("notification_email_password") as string
-    const smtp_host = formData.get("smtp_host") as string
-    const smtp_port = formData.get("smtp_port") as string
+    const config = emailConfigFromForm(formData)
 
     // Validate required fields
-    if (!notification_email || !notification_email_password || !smtp_host || !smtp_port) {
+    if (!config) {
       return data(
         { success: false, error: "Missing required fields" },
         { status: 400 }
@@ -32,12 +28,7 @@ export async function action({ context, request }: Route.ActionArgs) {
     }
 
     // Send test email using the email service
-    const result = await sendTestEmail({
-      notification_email,
-      notification_email_password,
-      smtp_host,
-      smtp_port: parseInt(smtp_port, 10),
-    })
+    const result = await sendTestEmail(config)
 
     if (result.success) {
       return data(

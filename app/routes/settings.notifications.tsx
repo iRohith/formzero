@@ -7,6 +7,7 @@ import {
   getApiKeyPrefix,
   hashApiKey,
 } from "~/lib/api-keys.server"
+import { emailConfigFromForm } from "~/lib/email.server"
 
 type CloudflareEnvWithSecret = {
   BETTER_AUTH_SECRET?: string
@@ -195,66 +196,55 @@ export async function action({ request, context }: Route.ActionArgs) {
       )
     }
 
-    const notification_email = formData.get("notification_email") as string
-    const notification_email_password = formData.get("notification_email_password") as string
-    const smtp_host = formData.get("smtp_host") as string
-    const smtp_port = formData.get("smtp_port") as string
+    const config = emailConfigFromForm(formData)
 
     // Validate required fields
-    if (!notification_email || !notification_email_password || !smtp_host || !smtp_port) {
+    if (!config) {
       return data(
         { success: false, error: "Missing required fields" },
         { status: 400 }
       )
     }
 
-    // Check if global settings already exist
-    const existingSettings = await database
-      .prepare("SELECT id FROM settings WHERE id = 'global'")
-      .first()
-
     const updatedAt = Date.now()
 
-    if (existingSettings) {
-      // Update existing settings
+    // Create or update global settings. Only the chosen provider's fields are
+    // written, so switching providers keeps the other provider's saved values.
+    if (config.provider === "resend") {
       await database
         .prepare(`
-          UPDATE settings
-          SET notification_email = ?,
-              notification_email_password = ?,
-              smtp_host = ?,
-              smtp_port = ?,
-              smtp_secure = 1,
-              updated_at = ?
-          WHERE id = 'global'
+          INSERT INTO settings (id, email_provider, notification_email, resend_api_key, resend_from, updated_at)
+          VALUES ('global', 'resend', ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            email_provider = 'resend',
+            notification_email = excluded.notification_email,
+            resend_api_key = excluded.resend_api_key,
+            resend_from = excluded.resend_from,
+            updated_at = excluded.updated_at
         `)
-        .bind(
-          notification_email,
-          notification_email_password,
-          smtp_host,
-          parseInt(smtp_port, 10),
-          updatedAt
-        )
+        .bind(config.notification_email, config.resend_api_key, config.resend_from, updatedAt)
         .run()
     } else {
-      // Create new global settings
       await database
         .prepare(`
           INSERT INTO settings (
-            id,
-            notification_email,
-            notification_email_password,
-            smtp_host,
-            smtp_port,
-            smtp_secure,
-            updated_at
-          ) VALUES ('global', ?, ?, ?, ?, 1, ?)
+            id, email_provider, notification_email, notification_email_password,
+            smtp_host, smtp_port, smtp_secure, updated_at
+          ) VALUES ('global', 'smtp', ?, ?, ?, ?, 1, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            email_provider = 'smtp',
+            notification_email = excluded.notification_email,
+            notification_email_password = excluded.notification_email_password,
+            smtp_host = excluded.smtp_host,
+            smtp_port = excluded.smtp_port,
+            smtp_secure = 1,
+            updated_at = excluded.updated_at
         `)
         .bind(
-          notification_email,
-          notification_email_password,
-          smtp_host,
-          parseInt(smtp_port, 10),
+          config.notification_email,
+          config.notification_email_password,
+          config.smtp_host,
+          config.smtp_port,
           updatedAt
         )
         .run()

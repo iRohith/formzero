@@ -5,14 +5,15 @@ import { Input } from "#/components/ui/input"
 import { Label } from "#/components/ui/label"
 import { ResultButton } from "#/components/result-button"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "#/components/ui/tooltip"
-import { Mail, Lock, Server, Copy, Trash2, RotateCcw } from "lucide-react"
+import { Mail, Lock, Server, Copy, Trash2, RotateCcw, KeyRound, Send } from "lucide-react"
+import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs"
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from "#/components/ui/dialog"
-import type { ApiKeySummary, Settings } from "#/types/settings"
+import type { ApiKeySummary, EmailProvider, Settings } from "#/types/settings"
 
 // SMTP configurations for common email providers
 const SMTP_CONFIGS: Record<string, { host: string; port: number; secure: boolean; hint: string }> = {
@@ -75,6 +76,9 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
   const apiKeyFetcher = useFetcher()
 
   // Initialize with user's email if settings don't exist yet
+  const [provider, setProvider] = useState<EmailProvider>(settings?.email_provider || "smtp")
+  const [resendApiKey, setResendApiKey] = useState(settings?.resend_api_key || "")
+  const [resendFrom, setResendFrom] = useState(settings?.resend_from || "")
   const [email, setEmail] = useState(settings?.notification_email || "")
   const [password, setPassword] = useState(settings?.notification_email_password || "")
   const [smtpHost, setSmtpHost] = useState(settings?.smtp_host || "")
@@ -97,6 +101,9 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
   // Update form when settings prop changes
   useEffect(() => {
     if (settings) {
+      setProvider(settings.email_provider || "smtp")
+      setResendApiKey(settings.resend_api_key || "")
+      setResendFrom(settings.resend_from || "")
       setEmail(settings.notification_email || "")
       setPassword(settings.notification_email_password || "")
       setSmtpHost(settings.smtp_host || "")
@@ -138,6 +145,10 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
     return () => clearTimeout(timer)
   }, [email, settings?.smtp_host])
 
+  const canTest = provider === "resend"
+    ? Boolean(email && resendApiKey && resendFrom)
+    : Boolean(email && password && smtpHost && smtpPort)
+
   const isSaving = fetcher.state === "submitting"
   const isSaved = fetcher.state === "idle" && fetcher.data?.success
 
@@ -158,10 +169,13 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
   useEffect(() => {
     setTestPassed(false)
     setTestResultValid(false)
-  }, [email, password, smtpHost, smtpPort])
+  }, [provider, email, password, smtpHost, smtpPort, resendApiKey, resendFrom])
 
   useEffect(() => {
     if (clearFetcher.state === "idle" && clearFetcher.data?.success) {
+      setProvider("smtp")
+      setResendApiKey("")
+      setResendFrom("")
       setEmail("")
       setPassword("")
       setSmtpHost("")
@@ -211,10 +225,16 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
     setTestResultValid(true)
 
     const formData = new FormData()
+    formData.append("email_provider", provider)
     formData.append("notification_email", email)
-    formData.append("notification_email_password", password)
-    formData.append("smtp_host", smtpHost)
-    formData.append("smtp_port", smtpPort)
+    if (provider === "resend") {
+      formData.append("resend_api_key", resendApiKey)
+      formData.append("resend_from", resendFrom)
+    } else {
+      formData.append("notification_email_password", password)
+      formData.append("smtp_host", smtpHost)
+      formData.append("smtp_port", smtpPort)
+    }
 
     testFetcher.submit(formData, {
       method: "post",
@@ -286,7 +306,15 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
           </CardHeader>
           <CardContent className="space-y-4">
             <fetcher.Form method="post" action="/settings/notifications">
+              <input type="hidden" name="email_provider" value={provider} />
               <div className="space-y-4">
+                <Tabs value={provider} onValueChange={(value) => setProvider(value as EmailProvider)}>
+                  <TabsList>
+                    <TabsTrigger value="smtp">SMTP</TabsTrigger>
+                    <TabsTrigger value="resend">Resend</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+
                 <div className="space-y-2">
                   <Label htmlFor="email" className="flex items-center gap-2">
                     <Mail className="h-4 w-4" />
@@ -302,11 +330,55 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
                     required
                   />
                   <p className="text-sm text-muted-foreground">
-                    This email will be used to send and receive notifications
+                    {provider === "resend"
+                      ? "Notifications will be sent to this email"
+                      : "This email will be used to send and receive notifications"}
                   </p>
                 </div>
 
-                {emailDomain && (
+                {provider === "resend" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label htmlFor="resend-api-key" className="flex items-center gap-2">
+                        <KeyRound className="h-4 w-4" />
+                        Resend API Key
+                      </Label>
+                      <Input
+                        id="resend-api-key"
+                        name="resend_api_key"
+                        type="password"
+                        placeholder="re_..."
+                        value={resendApiKey}
+                        onChange={(e) => setResendApiKey(e.target.value)}
+                        required
+                      />
+                      <p className="text-sm text-muted-foreground">
+                        Create one at resend.com → API Keys. "Sending access" is enough.
+                      </p>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label htmlFor="resend-from" className="flex items-center gap-2">
+                        <Send className="h-4 w-4" />
+                        From Address
+                      </Label>
+                      <Input
+                        id="resend-from"
+                        name="resend_from"
+                        type="text"
+                        placeholder="FormZero <forms@yourdomain.com>"
+                        value={resendFrom}
+                        onChange={(e) => setResendFrom(e.target.value)}
+                        required
+                      />
+                      <p className="text-sm text-muted-foreground">
+                        Must use a domain verified in Resend. For a quick test, onboarding@resend.dev works but only delivers to your Resend account's email.
+                      </p>
+                    </div>
+                  </>
+                )}
+
+                {provider === "smtp" && emailDomain && (
                   <>
                     <div className="space-y-2">
                       <Label htmlFor="password" className="flex items-center gap-2">
@@ -372,68 +444,70 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
                         <input type="hidden" name="smtp_port" value={smtpPort} />
                       </>
                     )}
-
-                    <div className="pt-4 space-y-3">
-                      {testFetcher.data?.error && testResultValid && (
-                        <p className="text-sm text-destructive">
-                          {testFetcher.data.error}
-                        </p>
-                      )}
-                      <TooltipProvider>
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                          <div className="flex flex-col sm:flex-row gap-2">
-                            <ResultButton
-                              type="button"
-                              variant="outline"
-                              isSubmitting={isTesting}
-                              isSuccess={testSuccess}
-                              loadingText="Sending..."
-                              successText="Test email sent!"
-                              disabled={!email || !password || !smtpHost || !smtpPort}
-                              onClick={handleTestEmail}
-                              className="w-full sm:w-auto"
-                            >
-                              Send test email
-                            </ResultButton>
-                            <Tooltip open={!testPassed ? undefined : false}>
-                              <TooltipTrigger asChild>
-                                <span className="w-full sm:w-auto">
-                                  <ResultButton
-                                    type="submit"
-                                    isSubmitting={isSaving}
-                                    isSuccess={isSaved}
-                                    loadingText="Saving..."
-                                    successText="Saved!"
-                                    disabled={!testPassed}
-                                    className="w-full sm:w-auto"
-                                  >
-                                    Save Settings
-                                  </ResultButton>
-                                </span>
-                              </TooltipTrigger>
-                              <TooltipContent>
-                                <p>Send a test email first to verify your settings</p>
-                              </TooltipContent>
-                            </Tooltip>
-                          </div>
-                          {settings && (
-                            <ResultButton
-                              type="button"
-                              variant="outline"
-                              isSubmitting={isClearing}
-                              isSuccess={isCleared}
-                              loadingText="Disabling..."
-                              successText="Disabled!"
-                              className="w-full sm:w-auto text-destructive hover:text-destructive"
-                              onClick={handleDisableNotifications}
-                            >
-                              Disable Notifications
-                            </ResultButton>
-                          )}
-                        </div>
-                      </TooltipProvider>
-                    </div>
                   </>
+                )}
+
+                {(provider === "resend" || emailDomain) && (
+                  <div className="pt-4 space-y-3">
+                    {testFetcher.data?.error && testResultValid && (
+                      <p className="text-sm text-destructive">
+                        {testFetcher.data.error}
+                      </p>
+                    )}
+                    <TooltipProvider>
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <ResultButton
+                            type="button"
+                            variant="outline"
+                            isSubmitting={isTesting}
+                            isSuccess={testSuccess}
+                            loadingText="Sending..."
+                            successText="Test email sent!"
+                            disabled={!canTest}
+                            onClick={handleTestEmail}
+                            className="w-full sm:w-auto"
+                          >
+                            Send test email
+                          </ResultButton>
+                          <Tooltip open={!testPassed ? undefined : false}>
+                            <TooltipTrigger asChild>
+                              <span className="w-full sm:w-auto">
+                                <ResultButton
+                                  type="submit"
+                                  isSubmitting={isSaving}
+                                  isSuccess={isSaved}
+                                  loadingText="Saving..."
+                                  successText="Saved!"
+                                  disabled={!testPassed}
+                                  className="w-full sm:w-auto"
+                                >
+                                  Save Settings
+                                </ResultButton>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <p>Send a test email first to verify your settings</p>
+                            </TooltipContent>
+                          </Tooltip>
+                        </div>
+                        {settings && (
+                          <ResultButton
+                            type="button"
+                            variant="outline"
+                            isSubmitting={isClearing}
+                            isSuccess={isCleared}
+                            loadingText="Disabling..."
+                            successText="Disabled!"
+                            className="w-full sm:w-auto text-destructive hover:text-destructive"
+                            onClick={handleDisableNotifications}
+                          >
+                            Disable Notifications
+                          </ResultButton>
+                        )}
+                      </div>
+                    </TooltipProvider>
+                  </div>
                 )}
               </div>
             </fetcher.Form>

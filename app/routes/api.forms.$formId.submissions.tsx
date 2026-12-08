@@ -1,7 +1,7 @@
 import type { Route } from "./+types/api.forms.$formId.submissions";
 import { data, redirect } from "react-router";
-import { sendSubmissionNotification } from "~/lib/email.server";
-import type { EmailConfig } from "#/types/settings";
+import { emailConfigFromSettings, sendSubmissionNotification } from "~/lib/email.server";
+import type { Settings } from "#/types/settings";
 import { extractApiKey, hashApiKey } from "~/lib/api-keys.server";
 
 type RateLimiterBinding = {
@@ -188,23 +188,12 @@ export async function action({ request, params, context }: Route.ActionArgs) {
         try {
           // Fetch global settings
           const globalSettings = await db
-            .prepare(
-              "SELECT notification_email, notification_email_password, smtp_host, smtp_port FROM settings WHERE id = 'global'"
-            )
-            .first<{
-              notification_email: string | null
-              notification_email_password: string | null
-              smtp_host: string | null
-              smtp_port: number | null
-            }>();
+            .prepare("SELECT * FROM settings WHERE id = 'global'")
+            .first<Settings>();
 
           // Check if email notifications are configured
-          if (
-            globalSettings?.notification_email &&
-            globalSettings?.notification_email_password &&
-            globalSettings?.smtp_host &&
-            globalSettings?.smtp_port
-          ) {
+          const emailConfig = emailConfigFromSettings(globalSettings);
+          if (emailConfig) {
             // Fetch form name for email
             const formData = await db
               .prepare("SELECT name FROM forms WHERE id = ?")
@@ -212,14 +201,6 @@ export async function action({ request, params, context }: Route.ActionArgs) {
               .first<{ name: string }>();
 
             if (formData) {
-              // Type-safe email config (null checks already done above)
-              const emailConfig: EmailConfig = {
-                notification_email: globalSettings.notification_email,
-                notification_email_password: globalSettings.notification_email_password,
-                smtp_host: globalSettings.smtp_host,
-                smtp_port: globalSettings.smtp_port,
-              };
-
               await sendSubmissionNotification(emailConfig, {
                 id: submissionId,
                 formId: formId,
