@@ -18,7 +18,7 @@
 			"database_name": "formzero",
 			// The ID of YOUR D1 database: create one (dashboard: Storage & Databases → D1,
 			// or `pnpm exec wrangler d1 create formzero`) and paste its ID here
-			"database_id": "a1714bc4-5282-4a07-ba25-73362c929e11",
+			"database_id": "e762e34e-88a9-492b-a53e-ed89239b0755",
 		}
 	],
 	// Requests per IP per minute. Counters are shared by all Worker instances
