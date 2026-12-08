@@ -1,4 +1,5 @@
-export type EmailProvider = "smtp" | "resend"
+/** "gmail" is SMTP through smtp.gmail.com with an app password */
+export type EmailProvider = "gmail" | "smtp" | "resend"
 
 export type Settings = {
   id: string
@@ -13,8 +14,16 @@ export type Settings = {
   updated_at: number
 }
 
+/** Settings as sent to the browser: credentials are replaced by "is one saved?" */
+export type PublicSettings = Settings & {
+  has_password: boolean
+  has_resend_api_key: boolean
+}
+
 export type SmtpEmailConfig = {
   provider: "smtp"
+  /** Set when configured through the Gmail option */
+  gmail?: boolean
   notification_email: string
   notification_email_password: string
   smtp_host: string

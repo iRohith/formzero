@@ -1,6 +1,5 @@
-import type { Route } from "./+types/success";
 
-export function meta({}: Route.MetaArgs) {
+export function meta() {
   return [
     { title: "Submission Successful" },
     { name: "description", content: "Your form has been submitted successfully." },

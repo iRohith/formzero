@@ -17,13 +17,25 @@ const errorMessages = {
     title: "Too Many Requests",
     description: "This form is receiving too many submissions right now. Please wait a minute and try again.",
   },
+  origin_not_allowed: {
+    title: "Submission Not Allowed",
+    description: "This form only accepts submissions from its own website.",
+  },
+  verification_failed: {
+    title: "Verification Failed",
+    description: "We couldn't confirm this submission came from a person. Please go back, reload the page and try again.",
+  },
+  too_large: {
+    title: "Submission Too Large",
+    description: "This submission is too large to accept. Please shorten your answers and try again.",
+  },
   invalid_api_key: {
     title: "Unauthorized Submission",
     description: "This form requires a valid API key. Please update your integration and try again.",
   },
 } as const;
 
-export function meta({}: Route.MetaArgs) {
+export function meta() {
   return [
     { title: "Error - FormZero" },
     { name: "description", content: "An error occurred while processing your request." },

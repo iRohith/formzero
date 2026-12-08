@@ -6,6 +6,9 @@
         "nodejs_compat"
     ],
 	"main": "./workers/app.ts",
+	// Keep variables set in the dashboard (Settings → Variables and Secrets) on
+	// every deploy instead of removing those not listed here
+	"keep_vars": true,
 	"observability": {
 		"enabled": true
 	},
@@ -13,20 +16,31 @@
 		{
 			"binding": "DB",
 			"database_name": "formzero",
+			// The ID of YOUR D1 database: create one (dashboard: Storage & Databases → D1,
+			// or `pnpm exec wrangler d1 create formzero`) and paste its ID here
 			"database_id": "a1714bc4-5282-4a07-ba25-73362c929e11",
 		}
 	],
-	"unsafe": {
-		"bindings": [
-			{
-				"name": "FORM_SUBMISSION_LIMITER",
-				"type": "ratelimit",
-				"namespace_id": "1001",
-				"simple": {
-					"limit": 60,
-					"period": 60
-				}
-			}
-		]
-	}
+	// Requests per IP per minute. Counters are shared by all Worker instances
+	// in a Cloudflare location. namespace_id must be unique in your account.
+	"ratelimits": [
+		{
+			// Public form submissions
+			"name": "FORM_SUBMISSION_LIMITER",
+			"namespace_id": "1001",
+			"simple": { "limit": 60, "period": 60 }
+		},
+		{
+			// Login and signup attempts
+			"name": "AUTH_LIMITER",
+			"namespace_id": "1002",
+			"simple": { "limit": 10, "period": 60 }
+		},
+		{
+			// "Send test email" in settings
+			"name": "EMAIL_TEST_LIMITER",
+			"namespace_id": "1003",
+			"simple": { "limit": 5, "period": 60 }
+		}
+	]
 }

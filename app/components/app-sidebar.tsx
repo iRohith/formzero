@@ -22,7 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu"
 import { SettingsDialog } from "#/components/settings-dialog"
-import type { ApiKeySummary, Settings as SettingsType } from "#/types/settings"
+import type { ApiKeySummary, PublicSettings as SettingsType } from "#/types/settings"
 
 type AppSidebarProps = {
   forms: Form[]
@@ -40,7 +40,8 @@ export function AppSidebar({ forms, user, ...props }: AppSidebarProps) {
 
   // Fetch settings when dialog opens
   useEffect(() => {
-    if (settingsOpen && !settingsFetcher.data && settingsFetcher.state === "idle") {
+    // Reload on every open so the dialog reflects what was last saved
+    if (settingsOpen && settingsFetcher.state === "idle") {
       settingsFetcher.load("/settings/notifications")
     }
   }, [settingsOpen])

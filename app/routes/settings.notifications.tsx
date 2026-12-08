@@ -7,7 +7,8 @@ import {
   getApiKeyPrefix,
   hashApiKey,
 } from "~/lib/api-keys.server"
-import { emailConfigFromForm } from "~/lib/email.server"
+import { emailConfigFromForm, loadSettings, toPublicSettings } from "~/lib/email.server"
+import { encryptSecret, getAppSecret } from "~/lib/secrets.server"
 
 type CloudflareEnvWithSecret = {
   BETTER_AUTH_SECRET?: string
@@ -17,10 +18,10 @@ export async function loader({ context, request }: Route.LoaderArgs) {
   const database = context.cloudflare.env.DB
   await requireAuth(request, database)
 
-  // Fetch global settings
-  const settings = await database
-    .prepare("SELECT * FROM settings WHERE id = 'global'")
-    .first()
+  // Fetch global settings (credentials stay on the server)
+  const settings = toPublicSettings(
+    await loadSettings(database, getAppSecret(context.cloudflare.env))
+  )
 
   const apiKeys = await database
     .prepare(`
@@ -31,7 +32,7 @@ export async function loader({ context, request }: Route.LoaderArgs) {
     .all<ApiKeySummary>()
 
   return data({
-    settings: settings || null,
+    settings,
     apiKeys: apiKeys.results,
   })
 }
@@ -196,7 +197,8 @@ export async function action({ request, context }: Route.ActionArgs) {
       )
     }
 
-    const config = emailConfigFromForm(formData)
+    const appSecret = getAppSecret(context.cloudflare.env)
+    const config = emailConfigFromForm(formData, await loadSettings(database, appSecret))
 
     // Validate required fields
     if (!config) {
@@ -222,17 +224,23 @@ export async function action({ request, context }: Route.ActionArgs) {
             resend_from = excluded.resend_from,
             updated_at = excluded.updated_at
         `)
-        .bind(config.notification_email, config.resend_api_key, config.resend_from, updatedAt)
+        .bind(
+          config.notification_email,
+          await encryptSecret(config.resend_api_key, appSecret),
+          config.resend_from,
+          updatedAt
+        )
         .run()
     } else {
+      const provider = config.gmail ? "gmail" : "smtp"
       await database
         .prepare(`
           INSERT INTO settings (
             id, email_provider, notification_email, notification_email_password,
             smtp_host, smtp_port, smtp_secure, updated_at
-          ) VALUES ('global', 'smtp', ?, ?, ?, ?, 1, ?)
+          ) VALUES ('global', ?, ?, ?, ?, ?, 1, ?)
           ON CONFLICT(id) DO UPDATE SET
-            email_provider = 'smtp',
+            email_provider = excluded.email_provider,
             notification_email = excluded.notification_email,
             notification_email_password = excluded.notification_email_password,
             smtp_host = excluded.smtp_host,
@@ -241,8 +249,9 @@ export async function action({ request, context }: Route.ActionArgs) {
             updated_at = excluded.updated_at
         `)
         .bind(
+          provider,
           config.notification_email,
-          config.notification_email_password,
+          await encryptSecret(config.notification_email_password, appSecret),
           config.smtp_host,
           config.smtp_port,
           updatedAt

@@ -1,6 +1,8 @@
 import type { Route } from "./+types/settings.notifications.test"
 import { data } from "react-router"
-import { emailConfigFromForm, sendTestEmail } from "~/lib/email.server"
+import { emailConfigFromForm, loadSettings, sendTestEmail } from "~/lib/email.server"
+import { clientIp, isRateLimited } from "~/lib/rate-limit.server"
+import { getAppSecret } from "~/lib/secrets.server"
 import { requireAuth } from "~/lib/require-auth.server"
 
 export async function action({ context, request }: Route.ActionArgs) {
@@ -15,9 +17,18 @@ export async function action({ context, request }: Route.ActionArgs) {
     )
   }
 
+  // Each test sends a real email; keep someone from using this to send many
+  if (await isRateLimited(context.cloudflare.env, "EMAIL_TEST_LIMITER", `email-test:${clientIp(request)}`)) {
+    return data(
+      { success: false, error: "Too many test emails. Please wait a minute and try again." },
+      { status: 429, headers: { "Retry-After": "60" } }
+    )
+  }
+
   try {
     const formData = await request.formData()
-    const config = emailConfigFromForm(formData)
+    const saved = await loadSettings(database, getAppSecret(context.cloudflare.env))
+    const config = emailConfigFromForm(formData, saved)
 
     // Validate required fields
     if (!config) {

@@ -1,6 +1,15 @@
 import nodemailer from "nodemailer"
-import type { EmailConfig, Settings } from "#/types/settings"
+import type { EmailConfig, PublicSettings, Settings } from "#/types/settings"
+import { decryptSecret } from "~/lib/secrets.server"
 import type { SubmissionEmailData } from "#/types/submission"
+
+export const GMAIL_SMTP_HOST = "smtp.gmail.com"
+export const GMAIL_SMTP_PORT = 465
+
+/** Google shows app passwords as four groups of four letters */
+export function normalizeAppPassword(password: string) {
+  return password.replace(/\s+/g, "")
+}
 
 type EmailMessage = {
   subject: string
@@ -18,6 +27,19 @@ export function emailConfigFromSettings(
   settings: Partial<Settings> | null | undefined
 ): EmailConfig | null {
   if (!settings?.notification_email) return null
+
+  if (settings.email_provider === "gmail") {
+    const appPassword = normalizeAppPassword(settings.notification_email_password || "")
+    if (!appPassword) return null
+    return {
+      provider: "smtp",
+      gmail: true,
+      notification_email: settings.notification_email,
+      notification_email_password: appPassword,
+      smtp_host: GMAIL_SMTP_HOST,
+      smtp_port: GMAIL_SMTP_PORT,
+    }
+  }
 
   if (settings.email_provider === "resend") {
     if (!settings.resend_api_key || !settings.resend_from) return null
@@ -42,20 +64,74 @@ export function emailConfigFromSettings(
 }
 
 /**
- * Reads an email config from the settings form, or null when a field
- * required by the chosen provider is missing
+ * Reads the saved settings with their credentials decrypted
  */
-export function emailConfigFromForm(formData: FormData): EmailConfig | null {
+export async function loadSettings(db: D1Database, secret: string): Promise<Settings | null> {
+  const row = await db
+    .prepare("SELECT * FROM settings WHERE id = 'global'")
+    .first<Settings>()
+  if (!row) return null
+
+  return {
+    ...row,
+    notification_email_password: await decryptSecret(row.notification_email_password, secret),
+    resend_api_key: await decryptSecret(row.resend_api_key, secret),
+  }
+}
+
+/**
+ * Settings as sent to the browser: credentials are never included, only
+ * whether one is saved
+ */
+export function toPublicSettings(settings: Settings | null): PublicSettings | null {
+  if (!settings) return null
+  return {
+    ...settings,
+    notification_email_password: null,
+    resend_api_key: null,
+    has_password: Boolean(settings.notification_email_password),
+    has_resend_api_key: Boolean(settings.resend_api_key),
+  }
+}
+
+/**
+ * Reads an email config from the settings form, or null when a field
+ * required by the chosen provider is missing.
+ *
+ * The browser never receives saved credentials, so a blank password or API
+ * key means "keep the saved one". A saved password is only reused for the
+ * same provider, address and server it was saved for, so it can't be sent
+ * to a different server.
+ */
+export function emailConfigFromForm(formData: FormData, saved: Settings | null): EmailConfig | null {
   const field = (name: string) => ((formData.get(name) as string | null) ?? "").trim()
   const port = parseInt(field("smtp_port"), 10)
+  const provider = (["gmail", "resend"] as const).find((p) => p === field("email_provider")) ?? "smtp"
+  const email = field("notification_email")
+  const host = field("smtp_host")
+  const smtpPort = Number.isNaN(port) ? null : port
+
+  let password = (formData.get("notification_email_password") as string | null) ?? ""
+  if (
+    !password &&
+    saved?.notification_email_password &&
+    saved.email_provider === provider &&
+    saved.notification_email === email &&
+    (provider === "gmail" || (saved.smtp_host === host && saved.smtp_port === smtpPort))
+  ) {
+    password = saved.notification_email_password
+  }
+
+  // The Resend key is only ever sent to api.resend.com
+  const resendApiKey = field("resend_api_key") || saved?.resend_api_key || ""
 
   return emailConfigFromSettings({
-    email_provider: field("email_provider") === "resend" ? "resend" : "smtp",
-    notification_email: field("notification_email"),
-    notification_email_password: formData.get("notification_email_password") as string | null,
-    smtp_host: field("smtp_host"),
-    smtp_port: Number.isNaN(port) ? null : port,
-    resend_api_key: field("resend_api_key"),
+    email_provider: provider,
+    notification_email: email,
+    notification_email_password: password,
+    smtp_host: host,
+    smtp_port: smtpPort,
+    resend_api_key: resendApiKey,
     resend_from: field("resend_from"),
   })
 }
@@ -72,6 +148,8 @@ async function deliver(config: EmailConfig, message: EmailMessage): Promise<{ me
   const transporter = nodemailer.createTransport({
     host: config.smtp_host,
     port: config.smtp_port,
+    // Port 465 is TLS from the start; others upgrade with STARTTLS
+    secure: config.smtp_port === 465,
     auth: {
       user: config.notification_email,
       pass: config.notification_email_password,
@@ -128,6 +206,26 @@ async function sendWithResend(
   return { messageId: body?.id }
 }
 
+/**
+ * Turns Gmail's SMTP replies into steps the user can act on
+ */
+function gmailErrorMessage(message: string) {
+  // https://support.google.com/a/answer/3726730 lists Gmail's SMTP error codes
+  if (message.includes("5.7.9") || /application-specific password required/i.test(message)) {
+    return "Gmail needs an app password here, not your regular Google password. Create one with the steps above."
+  }
+  if (message.includes("5.7.8") || /username and password not accepted/i.test(message)) {
+    return "Gmail didn't accept this address and app password. Check the address, or create a new app password and paste it again."
+  }
+  if (message.includes("5.7.14") || /log in (via|with) your web browser/i.test(message)) {
+    return "Google blocked the sign-in. Open Gmail in your browser, confirm it's you, then send the test again."
+  }
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|timeout/i.test(message)) {
+    return "Couldn't reach Gmail. Please try again in a moment."
+  }
+  return message
+}
+
 class ResendError extends Error {
   constructor(readonly status: number, message: string) {
     super(message)
@@ -141,7 +239,8 @@ class ResendError extends Error {
 export async function sendTestEmail(
   config: EmailConfig
 ): Promise<{ success: boolean; error?: string; messageId?: string }> {
-  const providerName = config.provider === "resend" ? "Resend" : "SMTP"
+  const providerName =
+    config.provider === "resend" ? "Resend" : config.provider === "smtp" && config.gmail ? "Gmail" : "SMTP"
 
   try {
     const info = await deliver(config, {
@@ -210,6 +309,8 @@ export async function sendTestEmail(
       errorMessage = error.status === 401 || error.status === 403
         ? `Resend rejected the request: ${error.message}`
         : error.message
+    } else if (error instanceof Error && config.provider === "smtp" && config.smtp_host === GMAIL_SMTP_HOST) {
+      errorMessage = gmailErrorMessage(error.message)
     } else if (error instanceof Error) {
       if (error.message.includes("Invalid login")) {
         errorMessage = "Invalid email or password"
@@ -285,7 +386,7 @@ This email was automatically sent by FormZero
                 New Form Submission
               </h1>
               <p style="margin: 8px 0 0 0; color: #b4b4b4; font-size: 16px;">
-                ${submission.formName}
+                ${escapeHtml(submission.formName)}
               </p>
             </td>
           </tr>
@@ -296,7 +397,7 @@ This email was automatically sent by FormZero
 
               <!-- Introduction -->
               <p style="margin: 0 0 24px 0; color: #252525; font-size: 16px; line-height: 1.6;">
-                You have received a new submission for your form <strong>${submission.formName}</strong>.
+                You have received a new submission for your form <strong>${escapeHtml(submission.formName)}</strong>.
               </p>
 
               <!-- Metadata -->

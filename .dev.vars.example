@@ -1,1 +1,8 @@
 BETTER_AUTH_SECRET=""
+# Websites allowed to submit forms, comma-separated (e.g. "https://example.com,https://www.example.com").
+# Leave empty to accept submissions from any website.
+ALLOWED_ORIGINS=""
+# Cloudflare Turnstile secret key. When set, every submission must carry a valid
+# Turnstile token ("cf-turnstile-response"). Test secret that always passes:
+# 1x0000000000000000000000000000000AA
+TURNSTILE_SECRET_KEY=""

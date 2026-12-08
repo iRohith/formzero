@@ -5,7 +5,8 @@ import { Input } from "#/components/ui/input"
 import { Label } from "#/components/ui/label"
 import { ResultButton } from "#/components/result-button"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "#/components/ui/tooltip"
-import { Mail, Lock, Server, Copy, Trash2, RotateCcw, KeyRound, Send } from "lucide-react"
+import { Mail, Lock, Server, Copy, Trash2, RotateCcw, KeyRound, Send, ExternalLink, CircleCheck } from "lucide-react"
+import { Button } from "#/components/ui/button"
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs"
 import {
   Dialog,
@@ -13,7 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "#/components/ui/dialog"
-import type { ApiKeySummary, EmailProvider, Settings } from "#/types/settings"
+import type { ApiKeySummary, EmailProvider, PublicSettings } from "#/types/settings"
 
 // SMTP configurations for common email providers
 const SMTP_CONFIGS: Record<string, { host: string; port: number; secure: boolean; hint: string }> = {
@@ -49,6 +50,16 @@ const SMTP_CONFIGS: Record<string, { host: string; port: number; secure: boolean
   },
 }
 
+const APP_PASSWORD = /^[a-z]{16}$/i
+
+/** Opens a Google account page for the given address when several accounts are signed in */
+function googleAccountUrl(path: string, email: string) {
+  const url = `https://myaccount.google.com/${path}`
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ? `${url}?authuser=${encodeURIComponent(email)}`
+    : url
+}
+
 function getEmailDomain(email: string): string | null {
   const match = email.match(/@(.+)$/)
   return match ? match[1].toLowerCase() : null
@@ -65,7 +76,7 @@ function formatTimestamp(timestamp: number | null) {
 type SettingsDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  settings: Settings | null
+  settings: PublicSettings | null
   apiKeys: ApiKeySummary[]
 }
 
@@ -76,11 +87,12 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
   const apiKeyFetcher = useFetcher()
 
   // Initialize with user's email if settings don't exist yet
-  const [provider, setProvider] = useState<EmailProvider>(settings?.email_provider || "smtp")
-  const [resendApiKey, setResendApiKey] = useState(settings?.resend_api_key || "")
+  const [provider, setProvider] = useState<EmailProvider>(settings?.email_provider || "gmail")
+  // Saved credentials never reach the browser; these hold only new input
+  const [resendApiKey, setResendApiKey] = useState("")
   const [resendFrom, setResendFrom] = useState(settings?.resend_from || "")
   const [email, setEmail] = useState(settings?.notification_email || "")
-  const [password, setPassword] = useState(settings?.notification_email_password || "")
+  const [password, setPassword] = useState("")
   const [smtpHost, setSmtpHost] = useState(settings?.smtp_host || "")
   const [smtpPort, setSmtpPort] = useState(settings?.smtp_port?.toString() || "")
 
@@ -101,11 +113,11 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
   // Update form when settings prop changes
   useEffect(() => {
     if (settings) {
-      setProvider(settings.email_provider || "smtp")
-      setResendApiKey(settings.resend_api_key || "")
+      setProvider(settings.email_provider || "gmail")
+      setResendApiKey("")
       setResendFrom(settings.resend_from || "")
       setEmail(settings.notification_email || "")
-      setPassword(settings.notification_email_password || "")
+      setPassword("")
       setSmtpHost(settings.smtp_host || "")
       setSmtpPort(settings.smtp_port?.toString() || "")
     }
@@ -145,9 +157,24 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
     return () => clearTimeout(timer)
   }, [email, settings?.smtp_host])
 
+  // A blank field keeps the saved credential. The server reuses a saved
+  // password only for the same provider, address and server.
+  const savedPasswordUsable = Boolean(
+    settings?.has_password &&
+    settings.email_provider === provider &&
+    settings.notification_email === email &&
+    (provider === "gmail" ||
+      (settings.smtp_host === smtpHost && String(settings.smtp_port ?? "") === smtpPort))
+  )
+  const savedResendKeyUsable = Boolean(settings?.has_resend_api_key)
+  const usingSavedPassword = !password && savedPasswordUsable
+
+  const appPasswordValid = APP_PASSWORD.test(password)
   const canTest = provider === "resend"
-    ? Boolean(email && resendApiKey && resendFrom)
-    : Boolean(email && password && smtpHost && smtpPort)
+    ? Boolean(email && (resendApiKey || savedResendKeyUsable) && resendFrom)
+    : provider === "gmail"
+      ? Boolean(email && (appPasswordValid || usingSavedPassword))
+      : Boolean(email && (password || savedPasswordUsable) && smtpHost && smtpPort)
 
   const isSaving = fetcher.state === "submitting"
   const isSaved = fetcher.state === "idle" && fetcher.data?.success
@@ -173,7 +200,7 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
 
   useEffect(() => {
     if (clearFetcher.state === "idle" && clearFetcher.data?.success) {
-      setProvider("smtp")
+      setProvider("gmail")
       setResendApiKey("")
       setResendFrom("")
       setEmail("")
@@ -230,6 +257,8 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
     if (provider === "resend") {
       formData.append("resend_api_key", resendApiKey)
       formData.append("resend_from", resendFrom)
+    } else if (provider === "gmail") {
+      formData.append("notification_email_password", password)
     } else {
       formData.append("notification_email_password", password)
       formData.append("smtp_host", smtpHost)
@@ -310,6 +339,7 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
               <div className="space-y-4">
                 <Tabs value={provider} onValueChange={(value) => setProvider(value as EmailProvider)}>
                   <TabsList>
+                    <TabsTrigger value="gmail">Gmail</TabsTrigger>
                     <TabsTrigger value="smtp">SMTP</TabsTrigger>
                     <TabsTrigger value="resend">Resend</TabsTrigger>
                   </TabsList>
@@ -318,13 +348,13 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
                 <div className="space-y-2">
                   <Label htmlFor="email" className="flex items-center gap-2">
                     <Mail className="h-4 w-4" />
-                    Your Email
+                    {provider === "gmail" ? "Gmail Address" : "Your Email"}
                   </Label>
                   <Input
                     id="email"
                     name="notification_email"
                     type="email"
-                    placeholder="your.email@example.com"
+                    placeholder={provider === "gmail" ? "you@gmail.com" : "your.email@example.com"}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
@@ -332,9 +362,84 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
                   <p className="text-sm text-muted-foreground">
                     {provider === "resend"
                       ? "Notifications will be sent to this email"
-                      : "This email will be used to send and receive notifications"}
+                      : provider === "gmail"
+                        ? "Notifications are sent from this address to itself"
+                        : "This email will be used to send and receive notifications"}
                   </p>
                 </div>
+
+                {provider === "gmail" && (
+                  <div className="space-y-4">
+                    <ol className="space-y-3 rounded-md border p-4 text-sm">
+                      <li className="space-y-2">
+                        <p>
+                          <span className="font-medium">1. Turn on 2-Step Verification</span>
+                          <span className="text-muted-foreground"> — Google only offers app passwords when it's on.</span>
+                        </p>
+                        <Button asChild variant="outline" size="sm">
+                          <a href={googleAccountUrl("signinoptions/twosv", email)} target="_blank" rel="noreferrer">
+                            Open 2-Step Verification
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        </Button>
+                      </li>
+                      <li className="space-y-2">
+                        <p>
+                          <span className="font-medium">2. Create an app password</span>
+                          <span className="text-muted-foreground"> — name it "FormZero" and click Create.</span>
+                        </p>
+                        <Button asChild variant="outline" size="sm">
+                          <a href={googleAccountUrl("apppasswords", email)} target="_blank" rel="noreferrer">
+                            Open App passwords
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        </Button>
+                      </li>
+                      <li>
+                        <span className="font-medium">3. Paste it below</span>
+                        <span className="text-muted-foreground">, then send a test email and save.</span>
+                      </li>
+                    </ol>
+
+                    <div className="space-y-2">
+                      <Label htmlFor="gmail-app-password" className="flex items-center gap-2">
+                        <KeyRound className="h-4 w-4" />
+                        App Password
+                      </Label>
+                      <Input
+                        id="gmail-app-password"
+                        name="notification_email_password"
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={savedPasswordUsable ? "Saved. Leave blank to keep it" : "xxxx xxxx xxxx xxxx"}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value.replace(/\s+/g, ""))}
+                        className="font-mono"
+                        required={!savedPasswordUsable}
+                      />
+                      {usingSavedPassword ? (
+                        <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                          <CircleCheck className="h-4 w-4" />
+                          Using your saved app password
+                        </p>
+                      ) : password && appPasswordValid ? (
+                        <p className="flex items-center gap-1.5 text-sm text-green-600 dark:text-green-500">
+                          <CircleCheck className="h-4 w-4" />
+                          Looks like an app password
+                        </p>
+                      ) : password ? (
+                        <p className="text-sm text-destructive">
+                          App passwords are 16 letters. Don't use your regular Google password.
+                        </p>
+                      ) : (
+                        <p className="text-sm text-muted-foreground">
+                          16 letters. Spaces are removed for you.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {provider === "resend" && (
                   <>
@@ -347,10 +452,10 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
                         id="resend-api-key"
                         name="resend_api_key"
                         type="password"
-                        placeholder="re_..."
+                        placeholder={savedResendKeyUsable ? "Saved. Leave blank to keep it" : "re_..."}
                         value={resendApiKey}
                         onChange={(e) => setResendApiKey(e.target.value)}
-                        required
+                        required={!savedResendKeyUsable}
                       />
                       <p className="text-sm text-muted-foreground">
                         Create one at resend.com → API Keys. "Sending access" is enough.
@@ -389,10 +494,10 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
                         id="password"
                         name="notification_email_password"
                         type="password"
-                        placeholder="Enter your SMTP password"
+                        placeholder={savedPasswordUsable ? "Saved. Leave blank to keep it" : "Enter your SMTP password"}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        required
+                        required={!savedPasswordUsable}
                       />
                       <p className="text-sm text-muted-foreground">
                         {smtpConfig ? smtpConfig.hint : "Use your email password or app-specific password"}
@@ -447,7 +552,7 @@ export function SettingsDialog({ open, onOpenChange, settings, apiKeys }: Settin
                   </>
                 )}
 
-                {(provider === "resend" || emailDomain) && (
+                {(provider !== "smtp" || emailDomain) && (
                   <div className="pt-4 space-y-3">
                     {testFetcher.data?.error && testResultValid && (
                       <p className="text-sm text-destructive">

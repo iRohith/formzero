@@ -39,6 +39,8 @@ export default function IntegrationPage() {
 
   const htmlExample = `<form action="${formEndpoint}" method="POST">
   <input type="hidden" name="api_key" value="YOUR_API_KEY" />
+  <!-- Leave empty: bots fill it in and their submissions are dropped -->
+  <input type="text" name="_gotcha" tabindex="-1" autocomplete="off" style="display:none" />
   <input type="text" name="name" placeholder="Your Name" required />
   <input type="email" name="email" placeholder="Your Email" required />
   <textarea name="message" placeholder="Your Message"></textarea>

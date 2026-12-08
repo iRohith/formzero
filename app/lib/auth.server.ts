@@ -9,7 +9,13 @@ export function getAuth({ database }: { database: D1Database }) {
         },
         emailAndPassword: {
             enabled: true
-        }
+        },
+        advanced: {
+            ipAddress: {
+                // Set by Cloudflare and not spoofable, unlike X-Forwarded-For
+                ipAddressHeaders: ["cf-connecting-ip"],
+            },
+        },
     })
 }
 

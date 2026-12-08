@@ -60,7 +60,7 @@ export async function clientAction({ request }: Route.ClientActionArgs) {
 
     // Success - redirect to forms
     return redirect("/forms");
-  } catch (err) {
+  } catch {
     return { error: "Failed to create account. Please try again." };
   }
 }

@@ -13,6 +13,7 @@
 		"postinstall": "pnpm run cf-typegen",
 		"preview": "pnpm run build && vite preview",
 		"typecheck": "pnpm run cf-typegen && react-router typegen && tsc -b",
+		"lint": "oxlint",
 		"better-auth-generate": "@better-auth/cli@latest generate --output migrations/change-this-name.sql --config better-auth/config.ts --y",
 		"env": "dotenv -e .dev.vars --",
 		"env:prod": "dotenv -e .dev.vars.production --"
@@ -55,6 +56,7 @@
 		"@types/nodemailer": "^7.0.9",
 		"@types/react": "^19.2.10",
 		"@types/react-dom": "^19.2.3",
+		"oxlint": "1.81.0",
 		"tailwindcss": "^4.1.18",
 		"tsx": "^4.21.0",
 		"tw-animate-css": "^1.4.0",
@@ -67,6 +69,12 @@
 		"bindings": {
 			"BETTER_AUTH_SECRET": {
 				"description": "Secret for authentication system. Use https://jwtsecrets.com or `openssl rand -hex 16` to generate a secure secret (32 characters). No need to remember it"
+			},
+			"ALLOWED_ORIGINS": {
+				"description": "Websites allowed to submit your forms, comma-separated (e.g. https://example.com,https://www.example.com). Leave empty to accept any website"
+			},
+			"TURNSTILE_SECRET_KEY": {
+				"description": "Optional. Cloudflare Turnstile secret key: when set, submissions must include a valid Turnstile token (blocks scripted spam). Leave empty to turn it off"
 			}
 		}
 	}

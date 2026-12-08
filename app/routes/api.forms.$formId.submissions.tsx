@@ -1,31 +1,63 @@
 import type { Route } from "./+types/api.forms.$formId.submissions";
 import { data, redirect } from "react-router";
-import { emailConfigFromSettings, sendSubmissionNotification } from "~/lib/email.server";
-import type { Settings } from "#/types/settings";
+import { emailConfigFromSettings, loadSettings, sendSubmissionNotification } from "~/lib/email.server";
 import { extractApiKey, hashApiKey } from "~/lib/api-keys.server";
-
-type RateLimiterBinding = {
-  limit: (options: { key: string }) => Promise<{ success: boolean }>;
-};
+import { clientIp, isRateLimited } from "~/lib/rate-limit.server";
+import { allowedOrigins, isOriginAllowed, requestOrigin } from "~/lib/allowed-origins.server";
+import { TURNSTILE_FIELD, turnstileSecret, verifyTurnstile } from "~/lib/turnstile.server";
 
 type CloudflareEnvWithSecret = {
   BETTER_AUTH_SECRET?: string;
 };
 
-// CORS headers to allow submissions from any domain
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, X-API-Key",
-  "Access-Control-Max-Age": "86400",
-};
+// Hidden form field that people leave empty and spam bots tend to fill in
+const HONEYPOT_FIELD = "_gotcha";
 
-function getRateLimitKey(request: Request, formId: string) {
-  const cfConnectingIp = request.headers.get("cf-connecting-ip");
-  const forwardedFor = request.headers.get("x-forwarded-for");
-  const forwardedIp = forwardedFor?.split(",")[0]?.trim();
-  const ip = cfConnectingIp || forwardedIp || "unknown";
-  return `form:${formId}:ip:${ip}`;
+/**
+ * CORS headers: any website when ALLOWED_ORIGINS is unset, otherwise only
+ * the listed ones (other sites' pages then can't read the response either)
+ */
+function corsHeadersFor(request: Request, env: unknown): Record<string, string> {
+  const allowed = allowedOrigins(env);
+  const origin = requestOrigin(request);
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, X-API-Key, CF-Turnstile-Response",
+    "Access-Control-Max-Age": "86400",
+  };
+  if (!allowed) {
+    headers["Access-Control-Allow-Origin"] = "*";
+  } else {
+    headers["Vary"] = "Origin";
+    if (origin && allowed.includes(origin)) {
+      headers["Access-Control-Allow-Origin"] = origin;
+    }
+  }
+  return headers;
+}
+
+// Largest request body accepted (uploaded files count, but aren't stored)
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+// Largest submission stored, and most fields per submission
+const MAX_STORED_BYTES = 64 * 1024;
+const MAX_FIELDS = 100;
+
+/**
+ * Where to send the browser after an HTML form submission. Only http(s)
+ * URLs and same-site paths are allowed, so the redirect can't run a
+ * javascript: URL or similar.
+ */
+function safeRedirectTarget(target: string | null) {
+  if (!target) return null;
+  if (target.startsWith("/") && !target.startsWith("//") && !target.startsWith("/\\")) {
+    return target;
+  }
+  try {
+    const url = new URL(target);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -47,8 +79,29 @@ function formDataToObject(formData: FormData): Record<string, any> {
   return result;
 }
 
+function successResponse(
+  request: Request,
+  isJsonRequest: boolean,
+  id: string,
+  corsHeaders: Record<string, string>
+) {
+  if (isJsonRequest) {
+    return data({ success: true, id }, { status: 201, headers: corsHeaders });
+  }
+
+  // Handle redirect for HTML form submissions
+  const url = new URL(request.url);
+  const redirectUrl =
+    safeRedirectTarget(url.searchParams.get("redirect")) ??
+    safeRedirectTarget(request.headers.get("referer")) ??
+    "/success";
+
+  return redirect(redirectUrl, 303);
+}
+
 // Handle preflight OPTIONS requests
-export async function loader({ request }: Route.LoaderArgs) {
+export async function loader({ request, context }: Route.LoaderArgs) {
+  const corsHeaders = corsHeadersFor(request, context.cloudflare.env);
   if (request.method === "OPTIONS") {
     return new Response(null, {
       status: 204,
@@ -66,8 +119,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 export async function action({ request, params, context }: Route.ActionArgs) {
   const { formId } = params;
   const db = context.cloudflare.env.DB;
-  const rateLimiter = (context.cloudflare.env as { FORM_SUBMISSION_LIMITER?: RateLimiterBinding })
-    .FORM_SUBMISSION_LIMITER;
+  const corsHeaders = corsHeadersFor(request, context.cloudflare.env);
   const secret = (context.cloudflare.env as CloudflareEnvWithSecret).BETTER_AUTH_SECRET;
 
   // Determine if this is a JSON request (used throughout)
@@ -88,26 +140,44 @@ export async function action({ request, params, context }: Route.ActionArgs) {
       return redirect("/error?error=internal_error");
     }
 
-    if (rateLimiter) {
-      const rateLimitResult = await rateLimiter.limit({
-        key: getRateLimitKey(request, formId),
-      });
-
-      if (!rateLimitResult.success) {
-        if (isJsonRequest) {
-          return data(
-            { success: false, error: "Rate limit exceeded. Please try again in a minute." },
-            {
-              status: 429,
-              headers: {
-                ...corsHeaders,
-                "Retry-After": "60",
-              },
-            }
-          );
-        }
-        return redirect("/error?error=rate_limited");
+    // Limit per visitor IP across all forms, so made-up form IDs can't be used
+    // to get a fresh allowance on every request
+    if (await isRateLimited(context.cloudflare.env, "FORM_SUBMISSION_LIMITER", `submit:${clientIp(request)}`)) {
+      if (isJsonRequest) {
+        return data(
+          { success: false, error: "Rate limit exceeded. Please try again in a minute." },
+          {
+            status: 429,
+            headers: {
+              ...corsHeaders,
+              "Retry-After": "60",
+            },
+          }
+        );
       }
+      return redirect("/error?error=rate_limited");
+    }
+
+    // Only the websites in ALLOWED_ORIGINS may submit, when it's set
+    if (!isOriginAllowed(requestOrigin(request), allowedOrigins(context.cloudflare.env))) {
+      if (isJsonRequest) {
+        return data(
+          { success: false, error: "Submissions from this website aren't allowed" },
+          { status: 403, headers: corsHeaders }
+        );
+      }
+      return redirect("/error?error=origin_not_allowed");
+    }
+
+    const declaredLength = Number(request.headers.get("content-length") || 0);
+    if (declaredLength > MAX_BODY_BYTES) {
+      if (isJsonRequest) {
+        return data(
+          { success: false, error: "Submission is too large" },
+          { status: 413, headers: corsHeaders }
+        );
+      }
+      return redirect("/error?error=too_large");
     }
 
     // Parse request body based on content type
@@ -143,6 +213,12 @@ export async function action({ request, params, context }: Route.ActionArgs) {
       return redirect("/error?error=unsupported_content_type");
     }
 
+    // A filled honeypot means a bot: answer as if it worked, store nothing
+    const honeypot = submissionData[HONEYPOT_FIELD];
+    if (typeof honeypot === "string" ? honeypot.trim() !== "" : honeypot != null && honeypot !== false) {
+      return successResponse(request, isJsonRequest, crypto.randomUUID(), corsHeaders);
+    }
+
     const providedApiKey = extractApiKey(request, submissionData);
     if (!providedApiKey) {
       if (isJsonRequest) {
@@ -170,8 +246,45 @@ export async function action({ request, params, context }: Route.ActionArgs) {
       return redirect("/error?error=invalid_api_key");
     }
 
-    // Remove API key data from stored submission payload
+    // With TURNSTILE_SECRET_KEY set, every submission needs a valid
+    // Turnstile token: this is what stops scripted spam
+    const turnstileKey = turnstileSecret(context.cloudflare.env);
+    if (turnstileKey) {
+      const allowed = allowedOrigins(context.cloudflare.env);
+      const verification = await verifyTurnstile(
+        submissionData[TURNSTILE_FIELD] ?? request.headers.get(TURNSTILE_FIELD),
+        turnstileKey,
+        clientIp(request),
+        allowed ? allowed.map((origin) => new URL(origin).hostname) : null
+      );
+      if (!verification.ok) {
+        console.warn(`Turnstile rejected a submission to "${formId}": ${verification.reason}`);
+        if (isJsonRequest) {
+          return data(
+            { success: false, error: "Verification failed. Please try again." },
+            { status: 403, headers: corsHeaders }
+          );
+        }
+        return redirect("/error?error=verification_failed");
+      }
+    }
+
+    // Remove API key data, the (empty) honeypot and the Turnstile token from the stored payload
     delete submissionData.api_key;
+    delete submissionData[HONEYPOT_FIELD];
+    delete submissionData[TURNSTILE_FIELD];
+
+    const fieldCount = Object.keys(submissionData).length;
+    const storedSize = new TextEncoder().encode(JSON.stringify(submissionData)).length;
+    if (fieldCount > MAX_FIELDS || storedSize > MAX_STORED_BYTES) {
+      if (isJsonRequest) {
+        return data(
+          { success: false, error: `Submission is too large (max ${MAX_FIELDS} fields, ${MAX_STORED_BYTES / 1024} KB)` },
+          { status: 413, headers: corsHeaders }
+        );
+      }
+      return redirect("/error?error=too_large");
+    }
 
     // Check if form exists
     const form = await db
@@ -218,9 +331,7 @@ export async function action({ request, params, context }: Route.ActionArgs) {
       (async () => {
         try {
           // Fetch global settings
-          const globalSettings = await db
-            .prepare("SELECT * FROM settings WHERE id = 'global'")
-            .first<Settings>();
+          const globalSettings = await loadSettings(db, secret);
 
           // Check if email notifications are configured
           const emailConfig = emailConfigFromSettings(globalSettings);
@@ -248,30 +359,7 @@ export async function action({ request, params, context }: Route.ActionArgs) {
       })()
     );
 
-    if (isJsonRequest) {
-      // Return JSON response
-      return data(
-        { success: true, id: submissionId },
-        { status: 201, headers: corsHeaders }
-      );
-    } else {
-      // Handle redirect for HTML form submissions
-      const url = new URL(request.url);
-      const redirectParam = url.searchParams.get("redirect");
-      const referer = request.headers.get("referer");
-
-      let redirectUrl: string;
-
-      if (redirectParam) {
-        redirectUrl = redirectParam;
-      } else if (referer) {
-        redirectUrl = referer;
-      } else {
-        redirectUrl = "/success";
-      }
-
-      return redirect(redirectUrl, 303);
-    }
+    return successResponse(request, isJsonRequest, submissionId, corsHeaders);
   } catch (error) {
     console.error("Error processing form submission:", error);
 
