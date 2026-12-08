@@ -13,6 +13,7 @@ export default [
       route("integration", "routes/forms.$formId.integration.tsx"),
     ]),
   ]),
+  route("/forms/:formId/export", "routes/forms.$formId.export.tsx"),
   route("settings/notifications", "routes/settings.notifications.tsx"),
   route("settings/notifications/test", "routes/settings.notifications.test.tsx"),
 

@@ -6,7 +6,8 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table"
-import { useNavigate, useSearchParams } from "react-router"
+import { useNavigate, useParams, useSearchParams } from "react-router"
+import { submissionsToCsv } from "~/lib/csv"
 
 import {
   Table,
@@ -44,6 +45,7 @@ export type TableFilter = {
   type: SubmissionFieldType
   operator: string
   value?: string
+  tz?: number
 }
 
 type OperatorOption = { value: FilterOperator; label: string }
@@ -112,28 +114,7 @@ function IndeterminateCheckbox({
 function downloadCsv(rows: SubmissionRow[], filenamePrefix: string) {
   if (rows.length === 0) return
 
-  const escapeCSV = (value: any) => {
-    const stringValue = value !== undefined && value !== null ? String(value) : ""
-    if (stringValue.includes(",") || stringValue.includes('"') || stringValue.includes("\n")) {
-      return `"${stringValue.replace(/"/g, '""')}"`
-    }
-    return stringValue
-  }
-
-  const keys = new Set<string>()
-  rows.forEach((row) => {
-    Object.keys(row.data).forEach((key) => keys.add(key))
-  })
-  const dataKeys = Array.from(keys).sort()
-
-  const headers = ["ID", "Created At", ...dataKeys]
-  const csvRows = rows.map((row) => {
-    const createdAt = new Date(row.created_at).toLocaleString()
-    const values = dataKeys.map((key) => escapeCSV(row.data[key]))
-    return [escapeCSV(row.id), escapeCSV(createdAt), ...values].join(",")
-  })
-
-  const csv = [headers.join(","), ...csvRows].join("\n")
+  const csv = submissionsToCsv(rows, (timestamp) => new Date(timestamp).toLocaleString())
   const blob = new Blob([csv], { type: "text/csv" })
   const url = URL.createObjectURL(blob)
   const a = document.createElement("a")
@@ -171,7 +152,13 @@ export function DataTable<TData extends SubmissionRow, TValue>({
   isDeletingSelected = false,
 }: DataTableProps<TData, TValue>) {
   const navigate = useNavigate()
+  const { formId } = useParams()
   const [searchParams] = useSearchParams()
+  // Read after hydration so the server-rendered link matches the first client render
+  const [timeZone, setTimeZone] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    setTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone)
+  }, [])
 
   const [sorting, setSorting] = React.useState<SortingState>([
     { id: "created_at", desc: true },
@@ -211,11 +198,20 @@ export function DataTable<TData extends SubmissionRow, TValue>({
     } else {
       setDraftFilters([])
     }
-  }, [search, filters, filterableFields, fieldTypes])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, JSON.stringify(filters), filterableFields.join("\n")])
 
+  // Keep selected rows that are still shown (e.g. after marking one as read)
   React.useEffect(() => {
-    setRowSelection({})
-    setLastSelectedRowId(null)
+    const ids = new Set(data.map((row) => row.id))
+    setRowSelection((previous) => {
+      const next: Record<string, boolean> = {}
+      for (const id of Object.keys(previous)) {
+        if (previous[id] && ids.has(id)) next[id] = true
+      }
+      return next
+    })
+    setLastSelectedRowId((previous) => (previous && ids.has(previous) ? previous : null))
   }, [data])
 
   const table = useReactTable({
@@ -238,6 +234,13 @@ export function DataTable<TData extends SubmissionRow, TValue>({
   const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected
 
   const selectedRows = data.filter((row) => rowSelection[row.id])
+
+  // Server-side export of every row matching the applied search and filters
+  const exportParams = new URLSearchParams()
+  if (search) exportParams.set("search", search)
+  if (filters.length > 0) exportParams.set("filters", JSON.stringify(filters))
+  if (timeZone) exportParams.set("tz", timeZone)
+  const exportHref = `/forms/${encodeURIComponent(formId ?? "")}/export?${exportParams.toString()}`
 
   const updateQueryParams = (updates: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams)
@@ -291,11 +294,16 @@ export function DataTable<TData extends SubmissionRow, TValue>({
       .filter((filter) => filter.field && filter.operator)
       .map((filter) => {
         const type = fieldTypes[filter.field] || filter.type || "string"
+        const value = type === "boolean" ? "" : (filter.value || "").trim()
         return {
           field: filter.field,
           type,
           operator: filter.operator,
-          value: type === "boolean" ? "" : (filter.value || "").trim(),
+          value,
+          // "Received" dates are entered in local time
+          ...(filter.field === "created_at" && value
+            ? { tz: -new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00` : value).getTimezoneOffset() || 0 }
+            : {}),
         } satisfies TableFilter
       })
 
@@ -414,16 +422,17 @@ export function DataTable<TData extends SubmissionRow, TValue>({
             </Button>
           )}
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-9 text-xs"
-            disabled={data.length === 0}
-            onClick={() => downloadCsv(data, "submissions-filtered")}
-          >
-            Export Filtered
-          </Button>
+          {total === 0 ? (
+            <Button type="button" variant="outline" size="sm" className="h-9 text-xs" disabled>
+              Export Filtered
+            </Button>
+          ) : (
+            <Button asChild variant="outline" size="sm" className="h-9 text-xs">
+              <a href={exportHref} download>
+                Export Filtered
+              </a>
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"

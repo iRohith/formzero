@@ -22,8 +22,12 @@ export type SubmissionFieldType = "string" | "number" | "boolean" | "date"
 
 type FieldTypeCounts = Record<SubmissionFieldType, number>
 
+// ISO-style dates as sent by date/datetime inputs. Date.parse alone is too
+// lenient: it reads text like "Flat 12" as a date.
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i
+
 function parseDateValue(value: unknown) {
-  if (typeof value !== "string") return null
+  if (typeof value !== "string" || !ISO_DATE.test(value.trim())) return null
   const timestamp = Date.parse(value)
   return Number.isNaN(timestamp) ? null : timestamp
 }

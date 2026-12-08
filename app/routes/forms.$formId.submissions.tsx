@@ -3,7 +3,6 @@ import {
   Link,
   useFetcher,
   useLoaderData,
-  useRevalidator,
 } from "react-router";
 import type { Route } from "./+types/forms.$formId.submissions";
 import {
@@ -31,64 +30,16 @@ import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import { Inbox, TrendingDown, TrendingUp } from "lucide-react";
 import type { ChartConfig } from "~/components/ui/chart";
 import { requireAuth } from "~/lib/require-auth.server";
-import { useEffect } from "react";
+import { buildSubmissionWhere, parseFilters } from "~/lib/submission-query.server";
+import { useMemo } from "react";
 import type { SubmissionFieldType } from "./forms.$formId.submissions/columns";
 
 const PAGE_SIZE = 50;
-const MAX_FILTERS = 6;
-
-type SubmissionFilter = {
-  field: string;
-  type: SubmissionFieldType;
-  operator: string;
-  value?: string;
-};
-
 function parsePositiveInt(value: string | null, fallback: number) {
   if (!value) return fallback;
   const parsed = Number.parseInt(value, 10);
   if (Number.isNaN(parsed) || parsed <= 0) return fallback;
   return parsed;
-}
-
-function isSafeFieldName(value: string) {
-  return /^[a-zA-Z0-9_-]+$/.test(value);
-}
-
-function normalizeFieldType(value: string | null): SubmissionFieldType {
-  if (value === "number" || value === "boolean" || value === "date") {
-    return value;
-  }
-  return "string";
-}
-
-function parseFilters(raw: string | null): SubmissionFilter[] {
-  if (!raw) return [];
-
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-
-    return parsed
-      .slice(0, MAX_FILTERS)
-      .filter((item): item is SubmissionFilter => {
-        return (
-          item &&
-          typeof item === "object" &&
-          typeof item.field === "string" &&
-          typeof item.operator === "string"
-        );
-      })
-      .map((item) => ({
-        field: item.field.trim(),
-        type: normalizeFieldType(item.type || null),
-        operator: item.operator.trim(),
-        value: typeof item.value === "string" ? item.value : "",
-      }))
-      .filter((item) => item.field && item.operator && isSafeFieldName(item.field));
-  } catch {
-    return [];
-  }
 }
 
 export const meta: Route.MetaFunction = () => {
@@ -108,122 +59,11 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 
   await requireAuth(request, database);
 
-  const whereClauses = ["form_id = ?"];
-  const whereParams: Array<string | number> = [formId];
-
-  if (search) {
-    whereClauses.push("LOWER(data) LIKE ?");
-    whereParams.push(`%${search.toLowerCase()}%`);
-  }
-
-  for (const filter of filters) {
-    const filterField = filter.field;
-    const filterOperator = filter.operator;
-    const filterType = filter.type;
-    const filterValue = (filter.value || "").trim();
-
-    if (
-      (filterField === "is_read" || filterField === "is_done") &&
-      filterType === "boolean"
-    ) {
-      if (filterOperator === "is_true") {
-        whereClauses.push(`${filterField} = 1`);
-      } else if (filterOperator === "is_false") {
-        whereClauses.push(`${filterField} = 0`);
-      }
-      continue;
-    }
-
-    if (filterField === "created_at" && filterType === "date" && filterValue) {
-      if (filterOperator === "eq") {
-        whereClauses.push("created_at = unixepoch(?) * 1000");
-        whereParams.push(filterValue);
-      } else if (filterOperator === "gt") {
-        whereClauses.push("created_at > unixepoch(?) * 1000");
-        whereParams.push(filterValue);
-      } else if (filterOperator === "gte") {
-        whereClauses.push("created_at >= unixepoch(?) * 1000");
-        whereParams.push(filterValue);
-      } else if (filterOperator === "lt") {
-        whereClauses.push("created_at < unixepoch(?) * 1000");
-        whereParams.push(filterValue);
-      } else if (filterOperator === "lte") {
-        whereClauses.push("created_at <= unixepoch(?) * 1000");
-        whereParams.push(filterValue);
-      }
-      continue;
-    }
-
-    const jsonPath = `$.${filterField}`;
-
-    if (filterType === "number" && filterValue) {
-      const numericValue = Number(filterValue);
-      if (!Number.isNaN(numericValue)) {
-        if (filterOperator === "eq") {
-          whereClauses.push("CAST(json_extract(data, ?) AS REAL) = ?");
-          whereParams.push(jsonPath, numericValue);
-        } else if (filterOperator === "gt") {
-          whereClauses.push("CAST(json_extract(data, ?) AS REAL) > ?");
-          whereParams.push(jsonPath, numericValue);
-        } else if (filterOperator === "gte") {
-          whereClauses.push("CAST(json_extract(data, ?) AS REAL) >= ?");
-          whereParams.push(jsonPath, numericValue);
-        } else if (filterOperator === "lt") {
-          whereClauses.push("CAST(json_extract(data, ?) AS REAL) < ?");
-          whereParams.push(jsonPath, numericValue);
-        } else if (filterOperator === "lte") {
-          whereClauses.push("CAST(json_extract(data, ?) AS REAL) <= ?");
-          whereParams.push(jsonPath, numericValue);
-        }
-      }
-    } else if (filterType === "date" && filterValue) {
-      if (filterOperator === "eq") {
-        whereClauses.push("unixepoch(json_extract(data, ?)) = unixepoch(?)");
-        whereParams.push(jsonPath, filterValue);
-      } else if (filterOperator === "gt") {
-        whereClauses.push("unixepoch(json_extract(data, ?)) > unixepoch(?)");
-        whereParams.push(jsonPath, filterValue);
-      } else if (filterOperator === "gte") {
-        whereClauses.push("unixepoch(json_extract(data, ?)) >= unixepoch(?)");
-        whereParams.push(jsonPath, filterValue);
-      } else if (filterOperator === "lt") {
-        whereClauses.push("unixepoch(json_extract(data, ?)) < unixepoch(?)");
-        whereParams.push(jsonPath, filterValue);
-      } else if (filterOperator === "lte") {
-        whereClauses.push("unixepoch(json_extract(data, ?)) <= unixepoch(?)");
-        whereParams.push(jsonPath, filterValue);
-      }
-    } else if (filterType === "boolean") {
-      if (filterOperator === "is_true") {
-        whereClauses.push(
-          "LOWER(COALESCE(CAST(json_extract(data, ?) AS TEXT), '')) IN ('1', 'true')",
-        );
-        whereParams.push(jsonPath);
-      } else if (filterOperator === "is_false") {
-        whereClauses.push(
-          "LOWER(COALESCE(CAST(json_extract(data, ?) AS TEXT), '')) IN ('0', 'false')",
-        );
-        whereParams.push(jsonPath);
-      }
-    } else if (filterValue) {
-      const loweredValue = filterValue.toLowerCase();
-      if (filterOperator === "contains") {
-        whereClauses.push("LOWER(COALESCE(CAST(json_extract(data, ?) AS TEXT), '')) LIKE ?");
-        whereParams.push(jsonPath, `%${loweredValue}%`);
-      } else if (filterOperator === "equals") {
-        whereClauses.push("LOWER(COALESCE(CAST(json_extract(data, ?) AS TEXT), '')) = ?");
-        whereParams.push(jsonPath, loweredValue);
-      } else if (filterOperator === "starts_with") {
-        whereClauses.push("LOWER(COALESCE(CAST(json_extract(data, ?) AS TEXT), '')) LIKE ?");
-        whereParams.push(jsonPath, `${loweredValue}%`);
-      } else if (filterOperator === "ends_with") {
-        whereClauses.push("LOWER(COALESCE(CAST(json_extract(data, ?) AS TEXT), '')) LIKE ?");
-        whereParams.push(jsonPath, `%${loweredValue}`);
-      }
-    }
-  }
-
-  const whereSql = whereClauses.join(" AND ");
+  const { sql: whereSql, params: whereParams } = buildSubmissionWhere(
+    formId,
+    search,
+    filters,
+  );
   const countResult = await database
     .prepare(`SELECT COUNT(*) as count FROM submissions WHERE ${whereSql}`)
     .bind(...whereParams)
@@ -472,11 +312,11 @@ export default function SubmissionsPage() {
   const { submissions, stats, chartData, query } = useLoaderData<typeof loader>();
   const deleteFetcher = useFetcher<typeof action>();
   const statusFetcher = useFetcher<typeof action>();
-  const revalidator = useRevalidator();
 
   // Generate columns based on submission data
-  const columns = createColumns(submissions, {
-    statusUpdating: statusFetcher.state === "submitting",
+  const statusUpdating = statusFetcher.state === "submitting";
+  const columns = useMemo(() => createColumns(submissions, {
+    statusUpdating,
     onToggleRead: (submission, nextValue) => {
       const formData = new FormData();
       formData.append("intent", "update_status");
@@ -493,31 +333,19 @@ export default function SubmissionsPage() {
       formData.append("value", nextValue ? "1" : "0");
       statusFetcher.submit(formData, { method: "post" });
     },
-  });
-  const fieldTypes: Record<string, SubmissionFieldType> = {
+  }), [submissions, statusUpdating, statusFetcher.submit]);
+  const fieldTypes = useMemo<Record<string, SubmissionFieldType>>(() => ({
     ...inferFieldTypes(submissions),
     created_at: "date",
     is_read: "boolean",
     is_done: "boolean",
-  };
+  }), [submissions]);
 
   const handleDeleteSelected = (ids: string[]) => {
     const formData = new FormData();
     formData.append("ids", JSON.stringify(ids));
     deleteFetcher.submit(formData, { method: "delete" });
   };
-
-  useEffect(() => {
-    if (deleteFetcher.state === "idle" && deleteFetcher.data?.success) {
-      revalidator.revalidate();
-    }
-  }, [deleteFetcher.state, deleteFetcher.data, revalidator]);
-
-  useEffect(() => {
-    if (statusFetcher.state === "idle" && statusFetcher.data?.success) {
-      revalidator.revalidate();
-    }
-  }, [statusFetcher.state, statusFetcher.data, revalidator]);
 
   return (
     <div className="flex flex-1 flex-col gap-2 min-w-0">
@@ -615,7 +443,7 @@ export default function SubmissionsPage() {
         </CardContent>
       </Card>
 
-      {submissions.length === 0 ? (
+      {stats.total === 0 ? (
         <div className="flex flex-1 items-center justify-center min-w-0 py-12">
           <Empty>
             <EmptyHeader>
@@ -624,7 +452,7 @@ export default function SubmissionsPage() {
               </EmptyMedia>
               <EmptyTitle>No submissions yet</EmptyTitle>
               <EmptyDescription>
-                Get started by sendng your first submission to this form.
+                Get started by sending your first submission to this form.
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>

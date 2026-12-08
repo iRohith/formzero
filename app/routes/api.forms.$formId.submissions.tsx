@@ -28,6 +28,25 @@ function getRateLimitKey(request: Request, formId: string) {
   return `form:${formId}:ip:${ip}`;
 }
 
+/**
+ * Converts form fields to a plain object. Fields sent more than once (like a
+ * group of checkboxes) become arrays. Files aren't stored, only their names.
+ */
+function formDataToObject(formData: FormData): Record<string, any> {
+  const result: Record<string, any> = {};
+  for (const [key, entry] of formData.entries()) {
+    const value = typeof entry === "string" ? entry : entry.name;
+    if (!(key in result)) {
+      result[key] = value;
+    } else if (Array.isArray(result[key])) {
+      result[key].push(value);
+    } else {
+      result[key] = [result[key], value];
+    }
+  }
+  return result;
+}
+
 // Handle preflight OPTIONS requests
 export async function loader({ request }: Route.LoaderArgs) {
   if (request.method === "OPTIONS") {
@@ -95,13 +114,25 @@ export async function action({ request, params, context }: Route.ActionArgs) {
     let submissionData: Record<string, any>;
 
     if (contentType.includes("application/json")) {
-      submissionData = await request.json();
+      let parsed: unknown;
+      try {
+        parsed = await request.json();
+      } catch {
+        parsed = undefined;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return data(
+          { success: false, error: "Body must be a JSON object" },
+          { status: 400, headers: corsHeaders }
+        );
+      }
+      submissionData = parsed as Record<string, any>;
     } else if (
       contentType.includes("application/x-www-form-urlencoded") ||
       contentType.includes("multipart/form-data")
     ) {
       const formData = await request.formData();
-      submissionData = Object.fromEntries(formData);
+      submissionData = formDataToObject(formData);
     } else {
       if (isJsonRequest) {
         return data(

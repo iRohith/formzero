@@ -42,17 +42,18 @@ export async function action({ request, context }: Route.ActionArgs) {
 
   const formData = await request.formData()
 
-  const name = formData.get("name") as string
+  const name = ((formData.get("name") as string | null) ?? "").trim()
 
   if (!name) {
     return { error: "Form name is required" }
   }
 
-  // Generate a slug from the form name
+  // Generate a slug from the form name. Names with no a-z or 0-9 characters
+  // (e.g. written in another script) get a random one so the URL isn't empty.
   const id = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    .replace(/^-+|-+$/g, "") || `form-${crypto.randomUUID().slice(0, 8)}`
 
   // Check if form with this ID already exists
   const existing = await database
