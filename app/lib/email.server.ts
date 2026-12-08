@@ -57,7 +57,11 @@ export function emailConfigFromSettings(
   return {
     provider: "smtp",
     notification_email: settings.notification_email,
-    notification_email_password: settings.notification_email_password,
+    // Gmail app passwords never contain spaces, but Google shows them in groups
+    notification_email_password:
+      settings.smtp_host.trim().toLowerCase() === GMAIL_SMTP_HOST
+        ? normalizeAppPassword(settings.notification_email_password)
+        : settings.notification_email_password,
     smtp_host: settings.smtp_host,
     smtp_port: settings.smtp_port,
   }
